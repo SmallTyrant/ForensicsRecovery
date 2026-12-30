@@ -295,11 +295,20 @@ fn scan_windows_recycle_bin(drive_root: &Path) -> Vec<QuickDeletedItem> {
                 continue;
             };
 
-            let file_name = Path::new(&orig_path)
+            let mut file_name = Path::new(&orig_path)
                 .file_name()
                 .and_then(|n| n.to_str())
                 .map(String::from)
                 .unwrap_or_else(|| format!("deleted_{suffix}"));
+            // If `$I` metadata path omitted an extension that `$R` carries, preserve `$R`'s extension.
+            if Path::new(&file_name).extension().is_none() {
+                if let Some(r_ext) = data_path.extension().and_then(|e| e.to_str()) {
+                    if !r_ext.is_empty() {
+                        file_name.push('.');
+                        file_name.push_str(r_ext);
+                    }
+                }
+            }
             let actual_size = fs::metadata(&data_path)
                 .map(|m| m.len())
                 .unwrap_or(orig_size);
@@ -475,13 +484,13 @@ pub fn recover_selected_items(
         let art_id = format!("QREC-{:06}", idx + 1);
         match &item.backing {
             QuickItemBacking::RecycleBinFile { data_file_path } => {
-                let safe_name = sanitize_output_filename(&art_id, &item.file_name);
-                let mut dest = output_dir.join(&safe_name);
-                let mut dup = 1u32;
-                while dest.exists() {
-                    dest = output_dir.join(format!("{dup}_{safe_name}"));
-                    dup += 1;
-                }
+                // Sanitize safely while keeping a clean user-facing original filename + extension.
+                let prefixed = sanitize_output_filename(&art_id, &item.file_name);
+                let clean_name = prefixed
+                    .split_once("__")
+                    .map(|(_, rest)| rest)
+                    .unwrap_or(&prefixed);
+                let dest = unique_destination_path(output_dir, clean_name);
                 match copy_readonly_file(data_file_path, &dest) {
                     Ok(bytes) => {
                         recovered_count += 1;
@@ -584,6 +593,29 @@ pub fn recover_selected_items(
         detail_log: log_lines.join("\n"),
         artifacts,
     })
+}
+
+fn unique_destination_path(output_dir: &Path, clean_name: &str) -> PathBuf {
+    let first = output_dir.join(clean_name);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ext) = match clean_name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() && !e.is_empty() => (s, Some(e)),
+        _ => (clean_name, None),
+    };
+    let mut dup = 1u32;
+    loop {
+        let candidate_name = match ext {
+            Some(e) => format!("{stem} ({dup}).{e}"),
+            None => format!("{stem} ({dup})"),
+        };
+        let candidate = output_dir.join(candidate_name);
+        if !candidate.exists() {
+            return candidate;
+        }
+        dup += 1;
+    }
 }
 
 fn copy_readonly_file(src: &Path, dst: &Path) -> io::Result<u64> {

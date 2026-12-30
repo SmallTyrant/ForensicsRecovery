@@ -63,6 +63,34 @@ fn truncate_utf8_at_boundary(input: &str, max_bytes: usize) -> &str {
     &input[..end]
 }
 
+/// Truncates `input` to at most `max_bytes` UTF-8 bytes while preserving the original
+/// file extension (e.g. `.mp4`, `.docx`, `.png`) so long CJK filenames never lose their file type.
+fn truncate_preserving_extension(input: &str, max_bytes: usize) -> String {
+    if input.len() <= max_bytes {
+        return String::from(input);
+    }
+
+    if let Some((stem, ext)) = input.rsplit_once('.') {
+        let ext_valid = !stem.is_empty()
+            && !ext.is_empty()
+            && ext.len() <= 16
+            && ext
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        let suffix_len = ext.len() + 1; // '.' + ext
+        if ext_valid && max_bytes > suffix_len + 1 {
+            let stem_budget = max_bytes - suffix_len;
+            let cut_stem =
+                truncate_utf8_at_boundary(stem, stem_budget).trim_end_matches([' ', '.']);
+            if !cut_stem.is_empty() {
+                return format!("{cut_stem}.{ext}");
+            }
+        }
+    }
+
+    String::from(truncate_utf8_at_boundary(input, max_bytes))
+}
+
 fn sanitize_single_token(raw: &str, max_bytes: usize, fallback: &str) -> String {
     // 1. Strip control characters and replace path separators & forbidden OS characters.
     let mut cleaned = String::with_capacity(raw.len());
@@ -106,8 +134,9 @@ fn sanitize_single_token(raw: &str, max_bytes: usize, fallback: &str) -> String 
         _ => String::from(trimmed),
     };
 
-    // 5. Enforce UTF-8-safe byte length bound and re-trim any exposed trailing spaces/dots or `..`.
-    let mut bounded = String::from(truncate_utf8_at_boundary(&neutralized, max_bytes));
+    // 5. Enforce UTF-8-safe byte length bound while preserving file extension,
+    //    then re-trim any exposed trailing spaces/dots or `..`.
+    let mut bounded = truncate_preserving_extension(&neutralized, max_bytes);
     while bounded.contains("..") {
         bounded = bounded.replace("..", "_");
     }

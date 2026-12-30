@@ -610,22 +610,23 @@ impl ForensicGuiApp {
         let topic = help_id.topic(lang);
         let mut close_clicked = false;
 
+        const HELP_MODAL_WIDTH: f32 = 580.0;
         egui::Window::new(format!("❓ {} — {}", t.help_modal_header, topic.title))
             .id(Id::new("contextual_help_modal_window"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .default_width(560.0)
+            .min_width(HELP_MODAL_WIDTH)
+            .max_width(HELP_MODAL_WIDTH)
             .show(ctx, |ui| {
-                ui.set_min_width(560.0);
-                let full_w = ui.available_width();
+                ui.set_width(HELP_MODAL_WIDTH);
                 Frame::NONE
                     .fill(ACCENT_BLUE_LIGHT)
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::same(12))
                     .stroke(Stroke::new(1.0_f32, ACCENT_BLUE))
                     .show(ui, |ui| {
-                        ui.set_min_width((full_w - 24.0).max(200.0));
+                        ui.set_width(HELP_MODAL_WIDTH - 28.0);
                         ui.label(
                             RichText::new(topic.summary)
                                 .size(13.8)
@@ -675,7 +676,7 @@ impl ForensicGuiApp {
 
                 ui.add_space(12.0);
                 ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), 34.0),
+                    egui::vec2(HELP_MODAL_WIDTH, 34.0),
                     Layout::right_to_left(Align::Center),
                     |ui| {
                         let close_btn = egui::Button::new(
