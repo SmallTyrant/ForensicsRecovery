@@ -1065,7 +1065,7 @@ impl ForensicGuiApp {
         Frame::NONE
             .fill(BG_CARD)
             .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::symmetric(14, 10))
+            .inner_margin(Margin::symmetric(14, 8))
             .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
             .show(ui, |ui| {
                 ui.allocate_ui_with_layout(
@@ -1107,7 +1107,7 @@ impl ForensicGuiApp {
                 );
             });
 
-        ui.add_space(10.0);
+        ui.add_space(8.0);
 
         match self.recover_sub_mode {
             RecoverSubMode::Standard => self.render_quick_recover_mode(ctx, ui),
@@ -1122,12 +1122,12 @@ impl ForensicGuiApp {
         Frame::NONE
             .fill(BG_CARD)
             .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::same(20))
+            .inner_margin(Margin::same(16))
             .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
             .show(ui, |ui| {
-                ui.label(RichText::new(t.quick_title).size(19.0).strong());
-                ui.label(RichText::new(t.quick_desc).color(TEXT_MUTED));
-                ui.add_space(12.0);
+                ui.label(RichText::new(t.quick_title).size(18.0).strong());
+                ui.label(RichText::new(t.quick_desc).size(13.0).color(TEXT_MUTED));
+                ui.add_space(8.0);
 
                 // Step 1: Clickable disks / drives + Refresh + Image File picker
                 ui.allocate_ui_with_layout(
@@ -1197,7 +1197,7 @@ impl ForensicGuiApp {
                                 },
                             ))
                             .wrap_mode(egui::TextWrapMode::Extend)
-                            .min_size(egui::vec2(175.0, 50.0))
+                            .min_size(egui::vec2(170.0, 44.0))
                             .fill(if is_selected {
                                 ACCENT_BLUE
                             } else {
@@ -1227,9 +1227,9 @@ impl ForensicGuiApp {
                     ui.label(RichText::new(note).size(12.2).color(TEXT_MUTED));
                 }
 
-                ui.add_space(12.0);
+                ui.add_space(8.0);
                 ui.separator();
-                ui.add_space(10.0);
+                ui.add_space(6.0);
 
                 // Step 2: Recently deleted files table with checkboxes
                 let selected_count = self
@@ -1374,9 +1374,15 @@ impl ForensicGuiApp {
                         });
 
                     ui.add_space(4.0);
-                    egui::ScrollArea::both()
+                    let has_outcome =
+                        self.running_job_label.is_some() || self.last_outcome.is_some();
+                    let reserved_bottom = if has_outcome { 185.0 } else { 118.0 };
+                    let list_height = (ui.available_height() - reserved_bottom).max(110.0);
+
+                    egui::ScrollArea::vertical()
                         .id_salt("quick_deleted_files_scroll")
-                        .max_height(260.0)
+                        .min_scrolled_height(list_height)
+                        .max_height(list_height)
                         .show(ui, |ui| {
                             let mut visible_idx = 0usize;
                             for item in &mut self.quick_deleted_items {
@@ -1480,9 +1486,9 @@ impl ForensicGuiApp {
                         });
                 }
 
-                ui.add_space(12.0);
+                ui.add_space(8.0);
                 ui.separator();
-                ui.add_space(10.0);
+                ui.add_space(6.0);
 
                 // Step 3: Output folder & Recover Selected button
                 Self::render_form_row(ui, |ui| {
@@ -2366,9 +2372,10 @@ impl ForensicGuiApp {
                     ui.add_space(8.0);
 
                     let q = self.artifact_search.trim().to_lowercase();
+                    let art_list_h = (ui.available_height() - 48.0).max(140.0);
                     egui::ScrollArea::vertical()
                         .id_salt("recovered_artifacts_scroll")
-                        .max_height(260.0)
+                        .max_height(art_list_h)
                         .show(ui, |ui| {
                             egui::Grid::new("recovered_artifacts_grid")
                                 .striped(true)
@@ -2469,24 +2476,20 @@ impl eframe::App for ForensicGuiApp {
         self.render_bottom_legal_bar(ctx);
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("main_central_scroll")
-                .show(ui, |ui| {
-                    match self.screen {
-                        ActiveScreen::Home => self.render_home_launcher(ctx, ui),
-                        ActiveScreen::Recover => self.render_recover_screen(ctx, ui),
-                        ActiveScreen::Acquire => self.render_acquire_screen(ctx, ui),
-                        ActiveScreen::Scan => self.render_scan_screen(ctx, ui),
-                        ActiveScreen::Clone => self.render_clone_screen(ctx, ui),
-                        ActiveScreen::Devices => self.render_devices_screen(ctx, ui),
-                        ActiveScreen::VerifyAudit => self.render_verify_audit_screen(ctx, ui),
-                        ActiveScreen::Settings => self.render_settings_screen(ctx, ui),
-                    }
+            match self.screen {
+                ActiveScreen::Home => self.render_home_launcher(ctx, ui),
+                ActiveScreen::Recover => self.render_recover_screen(ctx, ui),
+                ActiveScreen::Acquire => self.render_acquire_screen(ctx, ui),
+                ActiveScreen::Scan => self.render_scan_screen(ctx, ui),
+                ActiveScreen::Clone => self.render_clone_screen(ctx, ui),
+                ActiveScreen::Devices => self.render_devices_screen(ctx, ui),
+                ActiveScreen::VerifyAudit => self.render_verify_audit_screen(ctx, ui),
+                ActiveScreen::Settings => self.render_settings_screen(ctx, ui),
+            }
 
-                    if self.screen != ActiveScreen::Home && self.screen != ActiveScreen::Settings {
-                        self.render_running_or_outcome_panel(ui);
-                    }
-                });
+            if self.screen != ActiveScreen::Home && self.screen != ActiveScreen::Settings {
+                self.render_running_or_outcome_panel(ui);
+            }
         });
 
         self.render_help_modal(ctx);
