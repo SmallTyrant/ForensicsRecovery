@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use forensic_audit::{
-    compute_file_sha256, current_binary_sha256, verify_chain_with_manifest,
+    compute_file_sha256, current_binary_sha256, current_utc_iso8601, verify_chain_with_manifest,
     verify_manifest_signature, AuditError, AuditLogger, AuditSessionConfig, CaseManifest,
     ToolEnvironment, ACTION_SESSION_END,
 };
@@ -495,7 +495,7 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
                     tool_name: String::from("forensic-cli"),
                     binary_sha256: env_info.binary_sha256.clone(),
                     cli_args: raw_cli_args,
-                    start_timestamp_utc: String::from("2026-12-30T00:00:00Z"),
+                    start_timestamp_utc: current_utc_iso8601(),
                 },
             )?;
 
@@ -587,7 +587,7 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
                     }
 
                     audit.append_event(
-                        "2026-12-30T00:00:01Z",
+                        current_utc_iso8601(),
                         "ARTIFACT_RECOVERED",
                         &ArtifactAuditPayload {
                             artifact_id: rec.artifact_id.clone(),
@@ -637,7 +637,7 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
                     }
 
                     audit.append_event(
-                        "2026-12-30T00:00:02Z",
+                        current_utc_iso8601(),
                         "ARTIFACT_CARVED",
                         &ArtifactAuditPayload {
                             artifact_id: rec.artifact_id.clone(),
@@ -665,7 +665,7 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
                     .unwrap_or_else(|| csv_path.display().to_string());
                 exported_artifact_hashes.insert(key, sha.clone());
                 audit.append_event(
-                    "2026-12-30T00:00:03Z",
+                    current_utc_iso8601(),
                     "EXPORT_CSV_SEALED",
                     &ExportFileAuditPayload {
                         format: String::from("csv"),
@@ -685,7 +685,7 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
                     .unwrap_or_else(|| jsonl_path.display().to_string());
                 exported_artifact_hashes.insert(key, sha.clone());
                 audit.append_event(
-                    "2026-12-30T00:00:03Z",
+                    current_utc_iso8601(),
                     "EXPORT_JSONL_SEALED",
                     &ExportFileAuditPayload {
                         format: String::from("jsonl"),
@@ -705,7 +705,7 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
                     .unwrap_or_else(|| sqlite_path.display().to_string());
                 exported_artifact_hashes.insert(key, sha.clone());
                 audit.append_event(
-                    "2026-12-30T00:00:03Z",
+                    current_utc_iso8601(),
                     "EXPORT_SQLITE_SEALED",
                     &ExportFileAuditPayload {
                         format: String::from("sqlite"),
@@ -747,7 +747,7 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
                 CliCarveScope::Full => "full",
             };
             audit.append_event(
-                "2026-12-30T00:00:04Z",
+                current_utc_iso8601(),
                 ACTION_SESSION_END,
                 &RecoverEndAuditPayload {
                     total_artifacts: all_artifacts.len(),
@@ -757,7 +757,7 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
             )?;
 
             let manifest = audit.build_manifest(
-                "2026-12-30T00:00:05Z",
+                current_utc_iso8601(),
                 Some(format!("Recovered {} artifacts", all_artifacts.len())),
                 exported_artifact_hashes,
             )?;

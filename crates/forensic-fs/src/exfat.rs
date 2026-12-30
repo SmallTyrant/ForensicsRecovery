@@ -16,6 +16,7 @@ use crate::common::{
 const EXFAT_EOC_MIN: u32 = 0xFFFF_FFF8;
 const EXFAT_BAD_CLUSTER: u32 = 0xFFFF_FFF7;
 const MAX_EXFAT_DIR_ENTRIES: usize = 65_536;
+const MAX_EXFAT_DIR_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 struct ExFatBootInfo {
@@ -282,9 +283,8 @@ impl ExFatAdapter {
         dir_cluster: u32,
         no_fat_chain: bool,
     ) -> CoreResult<Vec<u8>> {
-        let max_clusters = ((MAX_EXFAT_DIR_ENTRIES * 32) as u64)
-            .div_ceil(boot.cluster_size_bytes)
-            .max(1) as usize;
+        let target_dir_bytes = (MAX_EXFAT_DIR_ENTRIES * 32).min(MAX_EXFAT_DIR_BYTES) as u64;
+        let max_clusters = target_dir_bytes.div_ceil(boot.cluster_size_bytes).max(1) as usize;
 
         let clusters = if no_fat_chain {
             vec![dir_cluster]
@@ -300,20 +300,29 @@ impl ExFatAdapter {
             chain
         };
 
-        let mut raw_dir = Vec::with_capacity(clusters.len() * (boot.cluster_size_bytes as usize));
-        let mut cbuf = vec![0u8; boot.cluster_size_bytes as usize];
+        let per_cluster_cap = (boot.cluster_size_bytes as usize).min(MAX_EXFAT_DIR_BYTES);
+        let total_cap = clusters
+            .len()
+            .saturating_mul(per_cluster_cap)
+            .min(MAX_EXFAT_DIR_BYTES);
+        let mut raw_dir = Vec::with_capacity(total_cap);
+        let mut cbuf = vec![0u8; per_cluster_cap];
 
         for c in clusters {
+            if raw_dir.len() >= MAX_EXFAT_DIR_BYTES {
+                break;
+            }
             let off = boot.cluster_to_offset(c);
-            let got = match device.read_at(off, &mut cbuf)? {
-                ReadStatus::Full => cbuf.len(),
-                ReadStatus::Partial { bytes_read } => bytes_read,
+            let want = (MAX_EXFAT_DIR_BYTES - raw_dir.len()).min(cbuf.len());
+            let got = match device.read_at(off, &mut cbuf[..want])? {
+                ReadStatus::Full => want,
+                ReadStatus::Partial { bytes_read } => bytes_read.min(want),
                 ReadStatus::BadSector {
                     readable_bytes,
                     bad_ranges,
                 } => {
                     let bad_sum: usize = bad_ranges.iter().map(|r| r.len as usize).sum();
-                    readable_bytes.saturating_add(bad_sum).min(cbuf.len())
+                    readable_bytes.saturating_add(bad_sum).min(want)
                 }
                 ReadStatus::Eof => break,
             };

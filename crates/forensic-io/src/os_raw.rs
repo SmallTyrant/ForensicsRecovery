@@ -448,6 +448,55 @@ impl RawDiskDevice {
             Err(std::io::Error::other("unsupported OS"))
         }
     }
+
+    /// Salvages healthy sectors one logical sector (`sec`) at a time when a multi-sector raw read
+    /// encounters a media error, zero-filling and recording ONLY genuinely unreadable sectors.
+    fn salvage_aligned_sectors(
+        &self,
+        aligned_start: u64,
+        raw_read_len: usize,
+        sec: usize,
+        dst: &mut [u8],
+    ) -> CoreResult<(usize, Vec<ByteRange>)> {
+        let mut readable = 0usize;
+        let mut bad_ranges: Vec<ByteRange> = Vec::new();
+        let mut off = 0usize;
+
+        while off < raw_read_len {
+            let chunk = (raw_read_len - off).min(sec);
+            let disk_off = aligned_start.saturating_add(off as u64);
+            match self.aligned_os_read(disk_off, &mut dst[off..off + chunk]) {
+                Ok(0) => {
+                    dst[off..raw_read_len].fill(0x00);
+                    break;
+                }
+                Ok(n) => {
+                    readable += n;
+                    if n < chunk {
+                        dst[off + n..off + chunk].fill(0x00);
+                        break;
+                    }
+                }
+                Err(err) if Self::is_media_bad_sector_os_error(&err) => {
+                    dst[off..off + chunk].fill(0x00);
+                    let r = ByteRange::new(disk_off, chunk as u64);
+                    if let Some(last) = bad_ranges.last_mut() {
+                        if last.end_exclusive() == r.offset {
+                            last.len = last.len.saturating_add(r.len);
+                        } else {
+                            bad_ranges.push(r);
+                        }
+                    } else {
+                        bad_ranges.push(r);
+                    }
+                }
+                Err(err) => return Err(ForensicError::Io(err)),
+            }
+            off += chunk;
+        }
+
+        Ok((readable, bad_ranges))
+    }
 }
 
 impl BlockDevice for RawDiskDevice {
@@ -472,6 +521,7 @@ impl BlockDevice for RawDiskDevice {
         }
 
         let sec = u64::from(self.sector_size.max(512));
+        let sec_usize = sec as usize;
         let avail = (self.size_bytes - offset).min(buf.len() as u64) as usize;
         let ptr_aligned = (buf.as_ptr() as usize).is_multiple_of(PAGE_ALIGNMENT);
         let offset_aligned = offset.is_multiple_of(sec);
@@ -484,6 +534,25 @@ impl BlockDevice for RawDiskDevice {
                 Ok(n) if n == buf.len() => return Ok(ReadStatus::Full),
                 Ok(n) => return Ok(ReadStatus::Partial { bytes_read: n }),
                 Err(err) if Self::is_media_bad_sector_os_error(&err) => {
+                    if avail > sec_usize {
+                        let (readable_bytes, bad_ranges) = self.salvage_aligned_sectors(
+                            offset,
+                            avail,
+                            sec_usize,
+                            &mut buf[..avail],
+                        )?;
+                        if bad_ranges.is_empty() {
+                            return Ok(if avail == buf.len() {
+                                ReadStatus::Full
+                            } else {
+                                ReadStatus::Partial { bytes_read: avail }
+                            });
+                        }
+                        return Ok(ReadStatus::BadSector {
+                            readable_bytes,
+                            bad_ranges,
+                        });
+                    }
                     buf[..avail].fill(0x00);
                     return Ok(ReadStatus::BadSector {
                         readable_bytes: 0,
@@ -501,6 +570,12 @@ impl BlockDevice for RawDiskDevice {
             ))
         })?;
         let bounce_cap = guard.capacity_aligned();
+        if sec_usize > bounce_cap {
+            return Err(ForensicError::Io(std::io::Error::other(format!(
+                "unsupported logical sector size {sec_usize} exceeds bounce buffer capacity {bounce_cap}"
+            ))));
+        }
+        let max_sector_aligned_cap = (bounce_cap / sec_usize) * sec_usize;
         let mut copied = 0usize;
         let mut bad_ranges = Vec::new();
         let mut readable_bytes = 0usize;
@@ -511,11 +586,20 @@ impl BlockDevice for RawDiskDevice {
             let head_skip = (cur_off - aligned_start) as usize;
             let remain = avail - copied;
 
-            let max_payload = bounce_cap.saturating_sub(head_skip);
-            let payload_len = remain.min(max_payload);
-            let raw_end = (cur_off + payload_len as u64).div_ceil(sec) * sec;
+            // Guarantee `(cur_off + payload_len).div_ceil(sec) * sec - aligned_start <= max_sector_aligned_cap <= bounce_cap`
+            // even for non-standard sector sizes > 4096B.
+            let max_payload = max_sector_aligned_cap.saturating_sub(head_skip);
+            if max_payload == 0 {
+                break;
+            }
+            let mut payload_len = remain.min(max_payload);
+            let mut raw_end = (cur_off + payload_len as u64).div_ceil(sec) * sec;
+            while ((raw_end - aligned_start) as usize) > bounce_cap && payload_len > 1 {
+                payload_len = payload_len.saturating_sub(sec_usize).max(1);
+                raw_end = (cur_off + payload_len as u64).div_ceil(sec) * sec;
+            }
             let clamped_raw_end = raw_end.min(self.size_bytes);
-            let raw_read_len = (clamped_raw_end - aligned_start) as usize;
+            let raw_read_len = ((clamped_raw_end - aligned_start) as usize).min(bounce_cap);
 
             if raw_read_len == 0 {
                 break;
@@ -538,9 +622,37 @@ impl BlockDevice for RawDiskDevice {
                     }
                 }
                 Err(err) if Self::is_media_bad_sector_os_error(&err) => {
-                    buf[copied..copied + payload_len].fill(0x00);
-                    bad_ranges.push(ByteRange::new(cur_off, payload_len as u64));
-                    copied += payload_len;
+                    if raw_read_len > sec_usize {
+                        let (_, sec_bads) = self.salvage_aligned_sectors(
+                            aligned_start,
+                            raw_read_len,
+                            sec_usize,
+                            bounce_slice,
+                        )?;
+                        let usable = (raw_read_len.saturating_sub(head_skip)).min(payload_len);
+                        buf[copied..copied + usable]
+                            .copy_from_slice(&bounce_slice[head_skip..head_skip + usable]);
+
+                        let slice_range = ByteRange::new(cur_off, usable as u64);
+                        let mut bad_in_usable = 0usize;
+                        for br in sec_bads {
+                            if br.overlaps(&slice_range) {
+                                let ov_start = br.offset.max(slice_range.offset);
+                                let ov_end = br.end_exclusive().min(slice_range.end_exclusive());
+                                let ov_len = ov_end.saturating_sub(ov_start);
+                                if ov_len > 0 {
+                                    bad_in_usable += ov_len as usize;
+                                    bad_ranges.push(ByteRange::new(ov_start, ov_len));
+                                }
+                            }
+                        }
+                        readable_bytes += usable.saturating_sub(bad_in_usable);
+                        copied += usable;
+                    } else {
+                        buf[copied..copied + payload_len].fill(0x00);
+                        bad_ranges.push(ByteRange::new(cur_off, payload_len as u64));
+                        copied += payload_len;
+                    }
                 }
                 Err(err) => return Err(ForensicError::Io(err)),
             }
@@ -692,6 +804,108 @@ fn query_windows_storage_metadata(file: &File) -> (String, Option<String>, bool)
     };
     let serial = extract_cstr(serial_off);
     (model, serial, removable)
+}
+
+/// Queries which Windows physical disk numbers (`PhysicalDriveN`) back a mounted volume drive letter (e.g. `'E'`).
+///
+/// Uses `access_mode(0)` so it succeeds even without Administrator elevation, and handles
+/// multi-extent / spanned volumes via `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` with
+/// `IOCTL_STORAGE_GET_DEVICE_NUMBER` fallback.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn query_windows_volume_disk_numbers(drive_letter: char) -> Vec<u32> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+    use windows_sys::Win32::System::Ioctl::{
+        IOCTL_STORAGE_GET_DEVICE_NUMBER, STORAGE_DEVICE_NUMBER,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    // Win32 CTL_CODE(IOCTL_VOLUME_BASE = 0x56, 0, METHOD_BUFFERED, FILE_ANY_ACCESS)
+    const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS_CODE: u32 = 0x0056_0000;
+
+    if !drive_letter.is_ascii_alphabetic() {
+        return Vec::new();
+    }
+    let vol_path = format!(r"\\.\{}:", drive_letter.to_ascii_uppercase());
+    let Ok(file) = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&vol_path)
+    else {
+        return Vec::new();
+    };
+
+    let handle = file.as_raw_handle();
+
+    // 1. Try IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS (`VOLUME_DISK_EXTENTS` layout:
+    //    offset 0..4 = NumberOfDiskExtents (u32), 4..8 = padding, then 24-byte `DISK_EXTENT` entries
+    //    whose first 4 bytes are `DiskNumber: u32`).
+    #[repr(C, align(8))]
+    struct AlignedExtentsBuf([u8; 512]);
+    let mut ext_buf = AlignedExtentsBuf([0u8; 512]);
+    let mut returned: u32 = 0;
+
+    // SAFETY: `handle` is a valid open Win32 volume handle; `ext_buf` is 8-byte aligned and 512 bytes long.
+    let ok_ext = unsafe {
+        DeviceIoControl(
+            handle,
+            IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS_CODE,
+            std::ptr::null(),
+            0,
+            ext_buf.0.as_mut_ptr().cast(),
+            ext_buf.0.len() as u32,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok_ext != 0 && (returned as usize) >= 32 {
+        let valid = (returned as usize).min(ext_buf.0.len());
+        let count =
+            u32::from_le_bytes([ext_buf.0[0], ext_buf.0[1], ext_buf.0[2], ext_buf.0[3]]) as usize;
+        let mut disks = Vec::new();
+        for idx in 0..count {
+            let entry_off = 8 + idx * 24;
+            if entry_off + 4 > valid {
+                break;
+            }
+            let dnum = u32::from_le_bytes([
+                ext_buf.0[entry_off],
+                ext_buf.0[entry_off + 1],
+                ext_buf.0[entry_off + 2],
+                ext_buf.0[entry_off + 3],
+            ]);
+            if !disks.contains(&dnum) {
+                disks.push(dnum);
+            }
+        }
+        if !disks.is_empty() {
+            return disks;
+        }
+    }
+
+    // 2. Fallback: IOCTL_STORAGE_GET_DEVICE_NUMBER
+    // SAFETY: `STORAGE_DEVICE_NUMBER` is a plain-old-data C struct valid when zero-initialized.
+    let mut dev_num: STORAGE_DEVICE_NUMBER = unsafe { std::mem::zeroed() };
+    // SAFETY: `handle` is valid and `dev_num` provides `size_of::<STORAGE_DEVICE_NUMBER>()` writable bytes.
+    let ok_dev = unsafe {
+        DeviceIoControl(
+            handle,
+            IOCTL_STORAGE_GET_DEVICE_NUMBER,
+            std::ptr::null(),
+            0,
+            (&mut dev_num as *mut STORAGE_DEVICE_NUMBER).cast(),
+            std::mem::size_of::<STORAGE_DEVICE_NUMBER>() as u32,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok_dev != 0 && dev_num.DeviceNumber != u32::MAX {
+        return vec![dev_num.DeviceNumber];
+    }
+
+    Vec::new()
 }
 
 /// Enumerates physical raw disks visible on the host OS without opening any write handles.

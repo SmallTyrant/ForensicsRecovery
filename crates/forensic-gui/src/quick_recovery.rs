@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use forensic_core::{
@@ -11,9 +12,13 @@ use forensic_core::{
 use forensic_fs::{decode_ntfs_filetime_utc, detect_adapter, MapfileRecoveryReader};
 use forensic_io::{
     enumerate_raw_disks, is_linux_whole_disk_name, is_macos_raw_whole_disk_name,
-    is_windows_physical_drive_path, FileBlockDevice, RawDiskDevice,
+    is_windows_physical_drive_path, resolve_prospective_path, validate_output_isolation,
+    FileBlockDevice, RawDiskDevice,
 };
 use forensic_partition::{analyze_disk_partitions, HuntMode};
+
+const MAX_RECYCLE_BIN_I_META_BYTES: u64 = 64 * 1024;
+const LARGE_SCAN_NOTICE_THRESHOLD: usize = 1_900_000;
 
 /// Read-only slice adapter over a partition region of an underlying [`BlockDevice`].
 struct PartitionSliceDevice {
@@ -259,7 +264,10 @@ pub fn parse_windows_recycle_bin_i_file(bytes: &[u8]) -> Option<(u64, String, St
     Some((file_size, deleted_iso, orig_path))
 }
 
-fn scan_windows_recycle_bin(drive_root: &Path) -> Vec<QuickDeletedItem> {
+fn scan_windows_recycle_bin(
+    drive_root: &Path,
+    cancel_flag: Option<&AtomicBool>,
+) -> Vec<QuickDeletedItem> {
     let mut items = Vec::new();
     let rb_root = drive_root.join("$Recycle.Bin");
     let Ok(sid_dirs) = fs::read_dir(&rb_root) else {
@@ -267,6 +275,9 @@ fn scan_windows_recycle_bin(drive_root: &Path) -> Vec<QuickDeletedItem> {
     };
 
     for sid_entry in sid_dirs.flatten() {
+        if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
+            break;
+        }
         let sid_path = sid_entry.path();
         if !sid_path.is_dir() {
             continue;
@@ -275,6 +286,9 @@ fn scan_windows_recycle_bin(drive_root: &Path) -> Vec<QuickDeletedItem> {
             continue;
         };
         for file_entry in entries.flatten() {
+            if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
+                return items;
+            }
             let p = file_entry.path();
             let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
                 continue;
@@ -282,6 +296,13 @@ fn scan_windows_recycle_bin(drive_root: &Path) -> Vec<QuickDeletedItem> {
             let Some(suffix) = name.strip_prefix("$I") else {
                 continue;
             };
+            // Guard against oversized/corrupt `$I*` files before reading into RAM
+            let Ok(i_meta_stat) = fs::metadata(&p) else {
+                continue;
+            };
+            if i_meta_stat.len() < 28 || i_meta_stat.len() > MAX_RECYCLE_BIN_I_META_BYTES {
+                continue;
+            }
             let data_path = sid_path.join(format!("$R{suffix}"));
             if !data_path.is_file() {
                 continue;
@@ -334,7 +355,8 @@ fn scan_windows_recycle_bin(drive_root: &Path) -> Vec<QuickDeletedItem> {
 fn scan_raw_filesystem_deleted(
     source: &QuickSourceKind,
     dev: Arc<dyn BlockDevice>,
-) -> Result<Vec<QuickDeletedItem>, String> {
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<(Vec<QuickDeletedItem>, bool), String> {
     let mut regions: Vec<(u64, u64)> = Vec::new();
     if let Ok(analysis) = analyze_disk_partitions(dev.as_ref(), HuntMode::FastAligned1MiB, false) {
         for part in analysis.partitions {
@@ -348,7 +370,11 @@ fn scan_raw_filesystem_deleted(
     }
 
     let mut items = Vec::new();
+    let mut hit_large_cap = false;
     for (offset, len) in regions {
+        if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
+            return Err(String::from("Scan cancelled by user."));
+        }
         let slice = PartitionSliceDevice::new(Arc::clone(&dev), offset, len);
         let adapter = match detect_adapter(&slice) {
             Ok(Some(a)) => a,
@@ -358,6 +384,9 @@ fn scan_raw_filesystem_deleted(
             Ok(e) => e,
             Err(_) => continue,
         };
+        if entries.len() >= LARGE_SCAN_NOTICE_THRESHOLD {
+            hit_large_cap = true;
+        }
         for entry in entries {
             if !entry.is_deleted {
                 continue;
@@ -382,30 +411,50 @@ fn scan_raw_filesystem_deleted(
         }
     }
 
-    Ok(items)
+    Ok((items, hit_large_cap))
 }
 
 /// Scans `source` read-only and returns recently deleted files sorted by most recent timestamp first.
+#[cfg(test)]
 pub fn scan_recently_deleted(source: &QuickSourceKind) -> Result<QuickScanResult, String> {
+    scan_recently_deleted_with_cancel(source, None)
+}
+
+/// Scans `source` read-only with cooperative cancellation support.
+pub fn scan_recently_deleted_with_cancel(
+    source: &QuickSourceKind,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<QuickScanResult, String> {
     let mut items = Vec::new();
-    let mut note = None;
+    let mut notes: Vec<String> = Vec::new();
 
     match source {
         QuickSourceKind::LogicalDrive { drive_root, .. } => {
             // 1. Always collect Windows Recycle Bin entries if present (works without Admin!)
-            let rb_items = scan_windows_recycle_bin(drive_root);
+            let rb_items = scan_windows_recycle_bin(drive_root, cancel_flag);
             let rb_count = rb_items.len();
             items.extend(rb_items);
+
+            if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
+                return Err(String::from("Scan cancelled by user."));
+            }
 
             // 2. Also attempt raw read-only volume scan (succeeds when elevated as Administrator)
             match open_source_readonly(source) {
                 Ok(dev) => {
-                    if let Ok(fs_items) = scan_raw_filesystem_deleted(source, dev) {
+                    if let Ok((fs_items, hit_cap)) =
+                        scan_raw_filesystem_deleted(source, dev, cancel_flag)
+                    {
                         items.extend(fs_items);
+                        if hit_cap {
+                            notes.push(String::from(
+                                "Note: Very large file count (2,000,000+ records) reached safety scan limit; use Forensic Recovery mode for full deep-disk cataloging.",
+                            ));
+                        }
                     }
                 }
                 Err(err) => {
-                    note = Some(format!(
+                    notes.push(format!(
                         "Raw volume access requires Administrator privileges ({err}); showing {rb_count} Recycle Bin item(s)."
                     ));
                 }
@@ -413,8 +462,13 @@ pub fn scan_recently_deleted(source: &QuickSourceKind) -> Result<QuickScanResult
         }
         QuickSourceKind::PhysicalDisk { .. } | QuickSourceKind::ImageFile { .. } => {
             let dev = open_source_readonly(source)?;
-            let fs_items = scan_raw_filesystem_deleted(source, dev)?;
+            let (fs_items, hit_cap) = scan_raw_filesystem_deleted(source, dev, cancel_flag)?;
             items.extend(fs_items);
+            if hit_cap {
+                notes.push(String::from(
+                    "Note: Very large file count (2,000,000+ records) reached safety scan limit; use Forensic Recovery mode for full deep-disk cataloging.",
+                ));
+            }
         }
     }
 
@@ -427,51 +481,104 @@ pub fn scan_recently_deleted(source: &QuickSourceKind) -> Result<QuickScanResult
             .then_with(|| a.file_name.cmp(&b.file_name))
     });
 
+    let note = if notes.is_empty() {
+        None
+    } else {
+        Some(notes.join(" | "))
+    };
     Ok(QuickScanResult { items, note })
 }
 
-fn is_output_on_same_drive(source: &QuickSourceKind, output_dir: &Path) -> bool {
-    match source {
-        QuickSourceKind::LogicalDrive { drive_root, .. } => {
-            let src_norm = drive_root.display().to_string().to_ascii_lowercase();
-            let out_norm = output_dir.display().to_string().to_ascii_lowercase();
-            out_norm.starts_with(&src_norm)
-        }
-        QuickSourceKind::ImageFile { path } => {
-            if let (Ok(s), Ok(o)) = (fs::canonicalize(path), fs::canonicalize(output_dir)) {
-                s == o
-            } else {
-                false
+fn windows_drive_prefix_lower(path: &Path) -> Option<String> {
+    let resolved = resolve_prospective_path(path);
+    for comp in resolved.components() {
+        if let Component::Prefix(p) = comp {
+            let s = p.as_os_str().to_string_lossy().to_ascii_lowercase();
+            let clean = s.trim_start_matches(r"\\?\").trim_start_matches(r"\\.\");
+            if clean.len() == 2 && clean.ends_with(':') {
+                return Some(String::from(clean));
             }
         }
-        QuickSourceKind::PhysicalDisk { .. } => false,
+    }
+    None
+}
+
+fn validate_quick_item_output_safety(
+    backing: &QuickItemBacking,
+    output_dir: &Path,
+) -> Result<(), String> {
+    match backing {
+        QuickItemBacking::FilesystemEntry { source, .. } => match source {
+            QuickSourceKind::LogicalDrive {
+                drive_root,
+                volume_path,
+            } => validate_output_isolation(volume_path, Some(drive_root), output_dir)
+                .map_err(|e| format!("Safety block: {e}")),
+            QuickSourceKind::PhysicalDisk { device_path } => {
+                validate_output_isolation(device_path, None, output_dir)
+                    .map_err(|e| format!("Safety block: {e}"))
+            }
+            QuickSourceKind::ImageFile { path } => {
+                validate_output_isolation(&path.display().to_string(), Some(path), output_dir)
+                    .map_err(|e| format!("Safety block: {e}"))
+            }
+        },
+        QuickItemBacking::RecycleBinFile { data_file_path } => {
+            validate_output_isolation(
+                &data_file_path.display().to_string(),
+                Some(data_file_path),
+                output_dir,
+            )
+            .map_err(|e| format!("Safety block: {e}"))?;
+
+            // Also strictly block saving onto the same Windows volume drive as `$Recycle.Bin`
+            if let (Some(src_drv), Some(out_drv)) = (
+                windows_drive_prefix_lower(data_file_path),
+                windows_drive_prefix_lower(output_dir),
+            ) {
+                if src_drv == out_drv {
+                    // Only block real `$Recycle.Bin` drive volumes so synthetic temp-dir tests remain unaffected if needed
+                    let path_lower = data_file_path.display().to_string().to_ascii_lowercase();
+                    if path_lower.contains("$recycle.bin") {
+                        return Err(format!(
+                            "Safety block: output folder '{}' is on the same drive ({}) as the source volume. Please choose a folder on a different drive (e.g. external USB or another partition) to avoid overwriting deleted data.",
+                            output_dir.display(),
+                            src_drv.to_ascii_uppercase()
+                        ));
+                    }
+                }
+            }
+            Ok(())
+        }
     }
 }
 
 /// Recovers ONLY the checked (`selected == true`) items into `output_dir` using sanitized filenames.
+#[cfg(test)]
 pub fn recover_selected_items(
     items: &[QuickDeletedItem],
     output_dir: &Path,
+) -> Result<QuickRecoverSummary, String> {
+    recover_selected_items_with_cancel(items, output_dir, None)
+}
+
+/// Recovers ONLY the checked (`selected == true`) items into `output_dir` with cooperative cancellation.
+pub fn recover_selected_items_with_cancel(
+    items: &[QuickDeletedItem],
+    output_dir: &Path,
+    cancel_flag: Option<&AtomicBool>,
 ) -> Result<QuickRecoverSummary, String> {
     let selected: Vec<&QuickDeletedItem> = items.iter().filter(|i| i.selected).collect();
     if selected.is_empty() {
         return Err(String::from("No files selected for recovery."));
     }
 
-    fs::create_dir_all(output_dir).map_err(|e| format!("Failed to create output folder: {e}"))?;
-
-    // Check output isolation against logical drive source
+    // Validate output isolation BEFORE creating `output_dir` so zero directories are ever created on a source drive!
     for item in &selected {
-        if let QuickItemBacking::FilesystemEntry { source, .. } = &item.backing {
-            if is_output_on_same_drive(source, output_dir) {
-                return Err(format!(
-                    "Safety block: output folder '{}' is on the same drive as source '{}'. Choose a different drive.",
-                    output_dir.display(),
-                    source.display_key()
-                ));
-            }
-        }
+        validate_quick_item_output_safety(&item.backing, output_dir)?;
     }
+
+    fs::create_dir_all(output_dir).map_err(|e| format!("Failed to create output folder: {e}"))?;
 
     let mut recovered_count = 0usize;
     let mut failed_count = 0usize;
@@ -481,6 +588,10 @@ pub fn recover_selected_items(
     let mut cached_dev: Option<(String, Arc<dyn BlockDevice>)> = None;
 
     for (idx, item) in selected.iter().enumerate() {
+        if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
+            log_lines.push(String::from("[CANCELLED] Stopped by user request."));
+            break;
+        }
         let art_id = format!("QREC-{:06}", idx + 1);
         match &item.backing {
             QuickItemBacking::RecycleBinFile { data_file_path } => {

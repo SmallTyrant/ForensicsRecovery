@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, Align, Color32, CornerRadius, Frame, Id, Layout, Margin, RichText, Sense, Stroke,
@@ -115,6 +118,8 @@ pub struct ForensicGuiApp {
     // Cached physical devices & running background worker
     cached_devices: Vec<GuiDeviceRow>,
     running_job_label: Option<String>,
+    job_started_at: Option<Instant>,
+    job_cancel_flag: Option<Arc<AtomicBool>>,
     worker_rx: Option<Receiver<GuiJobOutcome>>,
     last_outcome: Option<GuiJobOutcome>,
     show_raw_log: bool,
@@ -182,6 +187,8 @@ impl ForensicGuiApp {
 
             cached_devices: Vec::new(),
             running_job_label: None,
+            job_started_at: None,
+            job_cancel_flag: None,
             worker_rx: None,
             last_outcome: None,
             show_raw_log: false,
@@ -200,13 +207,15 @@ impl ForensicGuiApp {
     }
 
     fn spawn_job(&mut self, ctx: &egui::Context, label: &str, request: GuiJobRequest) {
-        if self.worker_rx.is_some() {
+        if self.worker_rx.is_some() || self.quick_rx.is_some() {
             return;
         }
         let (tx, rx) = mpsc::channel();
         let repaint_ctx = ctx.clone();
         let job_lang = self.lang();
         self.running_job_label = Some(String::from(label));
+        self.job_started_at = Some(Instant::now());
+        self.job_cancel_flag = Some(Arc::new(AtomicBool::new(false)));
         self.worker_rx = Some(rx);
 
         thread::spawn(move || {
@@ -236,12 +245,16 @@ impl ForensicGuiApp {
         }
         let (tx, rx) = mpsc::channel();
         let repaint_ctx = ctx.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_worker = Arc::clone(&cancel);
         self.running_job_label = Some(String::from(label));
+        self.job_started_at = Some(Instant::now());
+        self.job_cancel_flag = Some(cancel);
         self.quick_selected_disk_id = Some(source.display_key());
         self.last_outcome = None;
         self.quick_rx = Some(rx);
         thread::spawn(move || {
-            let ev = run_quick_scan_deleted(source);
+            let ev = run_quick_scan_deleted(source, Some(cancel_worker.as_ref()));
             let _ = tx.send(ev);
             repaint_ctx.request_repaint();
         });
@@ -260,12 +273,42 @@ impl ForensicGuiApp {
         let (tx, rx) = mpsc::channel();
         let repaint_ctx = ctx.clone();
         let job_lang = self.lang();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_worker = Arc::clone(&cancel);
         self.running_job_label = Some(String::from(label));
+        self.job_started_at = Some(Instant::now());
+        self.job_cancel_flag = Some(cancel);
         self.quick_rx = Some(rx);
         thread::spawn(move || {
-            let ev = run_quick_recover_selected(items, output_dir, job_lang);
+            let ev = run_quick_recover_selected(
+                items,
+                output_dir,
+                job_lang,
+                Some(cancel_worker.as_ref()),
+            );
             let _ = tx.send(ev);
             repaint_ctx.request_repaint();
+        });
+    }
+
+    fn cancel_running_job(&mut self) {
+        if let Some(ref flag) = self.job_cancel_flag {
+            flag.store(true, Ordering::Relaxed);
+        }
+        let t = ui_text(self.lang());
+        self.running_job_label = None;
+        self.job_started_at = None;
+        self.job_cancel_flag = None;
+        self.worker_rx = None;
+        self.quick_rx = None;
+        self.last_outcome = Some(GuiJobOutcome {
+            title: String::from(t.btn_cancel_job),
+            success: false,
+            headline: String::from(t.msg_job_cancelled),
+            detail_log: String::new(),
+            openable_folder: None,
+            devices: Vec::new(),
+            recovered_artifacts: Vec::new(),
         });
     }
 
@@ -279,6 +322,8 @@ impl ForensicGuiApp {
                 self.cached_devices = outcome.devices.clone();
             }
             self.running_job_label = None;
+            self.job_started_at = None;
+            self.job_cancel_flag = None;
             self.worker_rx = None;
             self.last_outcome = Some(outcome);
         }
@@ -289,6 +334,8 @@ impl ForensicGuiApp {
         };
         if let Some(ev) = quick_ev {
             self.quick_rx = None;
+            self.job_started_at = None;
+            self.job_cancel_flag = None;
             match ev {
                 QuickWorkerEvent::DisksEnumerated(disks) => {
                     self.quick_disks = disks;
@@ -2241,24 +2288,61 @@ impl ForensicGuiApp {
         let lang = self.lang();
         let t = ui_text(lang);
 
-        if let Some(ref job_label) = self.running_job_label {
+        if let Some(job_label) = self.running_job_label.clone() {
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+            let elapsed_secs = self
+                .job_started_at
+                .map(|st| st.elapsed().as_secs())
+                .unwrap_or(0);
+            let elapsed_str = if elapsed_secs >= 60 {
+                format!("{}m {:02}s", elapsed_secs / 60, elapsed_secs % 60)
+            } else {
+                format!("{elapsed_secs}s")
+            };
+
+            let mut cancel_clicked = false;
             ui.add_space(12.0);
             Frame::NONE
                 .fill(ACCENT_BLUE_LIGHT)
                 .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::same(16))
+                .inner_margin(Margin::same(14))
                 .stroke(Stroke::new(1.5_f32, ACCENT_BLUE))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(
-                            RichText::new(job_label)
-                                .size(14.5)
-                                .strong()
-                                .color(ACCENT_BLUE),
-                        );
-                    });
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 30.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new(format!("{job_label} ({elapsed_str})"))
+                                    .size(14.5)
+                                    .strong()
+                                    .color(ACCENT_BLUE),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let cancel_btn = egui::Button::new(
+                                    RichText::new(t.btn_cancel_job)
+                                        .size(13.0)
+                                        .strong()
+                                        .color(BADGE_RED_FG),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend)
+                                .min_size(egui::vec2(106.0, 30.0))
+                                .fill(BADGE_RED_BG)
+                                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(239, 68, 68)))
+                                .corner_radius(CornerRadius::same(6));
+
+                                if ui.add(cancel_btn).clicked() {
+                                    cancel_clicked = true;
+                                }
+                            });
+                        },
+                    );
                 });
+
+            if cancel_clicked {
+                self.cancel_running_job();
+            }
             return;
         }
 

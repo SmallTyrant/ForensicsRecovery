@@ -173,21 +173,48 @@ pub fn validate_output_isolation(
         });
     }
 
-    // 2. Windows volume drive-letter containment check (e.g., source is `\\.\E:` or `E:\`, output is `E:\out\img.dd`)
+    // 2. Windows volume drive-letter containment check (e.g., source is `\\.\E:` or `E:\` or `E:`, output is `E:\out\img.dd`)
     let norm_src_id = normalize_device_identifier(source_device_id);
-    if norm_src_id.starts_with(r"\\.\") && norm_src_id.ends_with(':') {
-        if let Some(src_letter) = extract_windows_drive_letter(&norm_src_id) {
+    let is_vol_id = (norm_src_id.starts_with(r"\\.\") && norm_src_id.ends_with(':'))
+        || (norm_src_id.len() <= 3 && norm_src_id.trim_end_matches(['\\', '/']).len() == 2);
+    let src_vol_letter = if is_vol_id {
+        extract_windows_drive_letter(&norm_src_id)
+    } else {
+        None
+    };
+    if let Some(src_letter) = src_vol_letter {
+        let resolved_out = resolve_prospective_path(output_path);
+        let resolved_out_str = resolved_out.display().to_string();
+        if extract_windows_drive_letter(&resolved_out_str) == Some(src_letter) {
+            return Err(IoError::OutputSafetyViolation {
+                source_desc: String::from(source_device_id),
+                output_desc: out_str,
+                reason: format!(
+                    "output path resides inside source volume '{}:'",
+                    src_letter.to_ascii_uppercase()
+                ),
+            });
+        }
+    }
+
+    // 2b. Windows PhysicalDriveN -> mounted drive-letter extent check (e.g., source is `\\.\PhysicalDrive1`, output is `E:\out`)
+    #[cfg(windows)]
+    if let Some(num_str) = norm_src_id.strip_prefix(r"\\.\physicaldrive") {
+        if let Ok(src_disk_num) = num_str.parse::<u32>() {
             let resolved_out = resolve_prospective_path(output_path);
             let resolved_out_str = resolved_out.display().to_string();
-            if extract_windows_drive_letter(&resolved_out_str) == Some(src_letter) {
-                return Err(IoError::OutputSafetyViolation {
-                    source_desc: String::from(source_device_id),
-                    output_desc: out_str,
-                    reason: format!(
-                        "output path resides inside source volume '{}:'",
-                        src_letter.to_ascii_uppercase()
-                    ),
-                });
+            if let Some(out_letter) = extract_windows_drive_letter(&resolved_out_str) {
+                let backing_disks = crate::os_raw::query_windows_volume_disk_numbers(out_letter);
+                if backing_disks.contains(&src_disk_num) {
+                    return Err(IoError::OutputSafetyViolation {
+                        source_desc: String::from(source_device_id),
+                        output_desc: out_str,
+                        reason: format!(
+                            "output volume '{}:' resides on source physical disk 'PhysicalDrive{src_disk_num}'",
+                            out_letter.to_ascii_uppercase()
+                        ),
+                    });
+                }
             }
         }
     }

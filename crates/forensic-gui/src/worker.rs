@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 
 use forensic_cli::{execute_cli, Cli, CliCarveScope, Commands};
 use forensic_core::ArtifactRecord;
@@ -7,8 +8,8 @@ use forensic_io::{compute_target_fingerprint_token, enumerate_raw_disks, RawDisk
 
 use crate::i18n::UiLanguage;
 use crate::quick_recovery::{
-    enumerate_quick_disks, recover_selected_items, scan_recently_deleted, QuickDeletedItem,
-    QuickDiskChoice, QuickScanResult, QuickSourceKind,
+    enumerate_quick_disks, recover_selected_items_with_cancel, scan_recently_deleted_with_cancel,
+    QuickDeletedItem, QuickDiskChoice, QuickScanResult, QuickSourceKind,
 };
 
 /// Discovered physical device row displayed in the GUI device selector & list view.
@@ -532,14 +533,18 @@ pub fn run_quick_list_disks() -> QuickWorkerEvent {
     QuickWorkerEvent::DisksEnumerated(enumerate_quick_disks())
 }
 
-pub fn run_quick_scan_deleted(source: QuickSourceKind) -> QuickWorkerEvent {
-    QuickWorkerEvent::ScanFinished(scan_recently_deleted(&source))
+pub fn run_quick_scan_deleted(
+    source: QuickSourceKind,
+    cancel_flag: Option<&AtomicBool>,
+) -> QuickWorkerEvent {
+    QuickWorkerEvent::ScanFinished(scan_recently_deleted_with_cancel(&source, cancel_flag))
 }
 
 pub fn run_quick_recover_selected(
     items: Vec<QuickDeletedItem>,
     output_dir: PathBuf,
     lang: UiLanguage,
+    cancel_flag: Option<&AtomicBool>,
 ) -> QuickWorkerEvent {
     let title = match lang {
         UiLanguage::Korean => "일반 복구 (선택 파일 복구)",
@@ -547,7 +552,7 @@ pub fn run_quick_recover_selected(
         UiLanguage::Japanese => "通常復元（選択ファイル復元）",
     };
 
-    match recover_selected_items(&items, &output_dir) {
+    match recover_selected_items_with_cancel(&items, &output_dir, cancel_flag) {
         Ok(summary) => {
             let headline = match lang {
                 UiLanguage::Korean => format!(

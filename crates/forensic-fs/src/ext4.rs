@@ -25,7 +25,8 @@ const S_IFMT: u16 = 0xF000;
 const S_IFREG: u16 = 0x8000;
 const S_IFDIR: u16 = 0x4000;
 
-const MAX_EXT4_INODES_SCAN: u32 = 262_144;
+const MAX_EXT4_INODES_SCAN: u32 = 2_000_000;
+const MAX_EXT4_GDT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_EXTENT_TREE_DEPTH: u16 = 5;
 
 #[derive(Debug, Clone)]
@@ -218,6 +219,13 @@ impl Ext4Adapter {
         sb: &Ext4Superblock,
     ) -> CoreResult<Vec<u64>> {
         let total_gdt_bytes = (sb.group_count as usize).saturating_mul(sb.desc_size);
+        if total_gdt_bytes == 0 || total_gdt_bytes > MAX_EXT4_GDT_BYTES {
+            return Err(ForensicError::CorruptedMetadata {
+                reason: format!(
+                    "ext4 Block Group Descriptor Table size ({total_gdt_bytes} bytes) exceeds 64 MiB safety limit"
+                ),
+            });
+        }
         let mut gdt_buf = vec![0u8; total_gdt_bytes];
         if !Self::read_exact_ok(device, sb.gdt_start_offset(), &mut gdt_buf)? {
             return Err(ForensicError::CorruptedMetadata {

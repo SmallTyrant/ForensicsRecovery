@@ -272,7 +272,7 @@ impl CloneConfig {
             enable_retry_pass: true,
             retry_reverse_direction: true,
             tail_policy: TailHandlingPolicy::Untouched,
-            timestamp_utc: String::from("2026-12-30T00:00:00Z"),
+            timestamp_utc: forensic_audit::current_utc_iso8601(),
             cli_args: vec![String::from("forensic-io"), String::from("clone")],
             notes: None,
             signing_key: None,

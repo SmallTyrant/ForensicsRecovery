@@ -910,6 +910,8 @@ pub struct UiText {
 
     // Common form controls
     pub btn_running_busy: &'static str,
+    pub btn_cancel_job: &'static str,
+    pub msg_job_cancelled: &'static str,
     pub case_meta_header: &'static str,
     pub label_case_id: &'static str,
     pub label_operator: &'static str,
@@ -1086,6 +1088,8 @@ const TEXT_KO: UiText = UiText {
     card_verify_desc: "생성된 감사 로그(.audit.jsonl)와 매니페스트(.manifest.json)를 대조해 1글자 변조나 마지막 줄 삭제 여부를 검증합니다.",
 
     btn_running_busy: "작업 실행 중...",
+    btn_cancel_job: "■ 작업 취소",
+    msg_job_cancelled: "사용자 요청으로 작업이 취소되었습니다.",
     case_meta_header: "사건 기록 정보 (선택 사항 · 기본값 자동 입력)",
     label_case_id: "사건 번호(Case ID):",
     label_operator: "작업자(Operator):",
@@ -1256,6 +1260,8 @@ const TEXT_EN: UiText = UiText {
     card_verify_desc: "Verify an .audit.jsonl hash chain against its sealed .manifest.json to detect 1-byte edits, deleted lines, or tail truncation.",
 
     btn_running_busy: "Running Task...",
+    btn_cancel_job: "■ Cancel",
+    msg_job_cancelled: "Task cancelled by user request.",
     case_meta_header: "Case Metadata (Optional · Auto-filled with defaults)",
     label_case_id: "Case ID:",
     label_operator: "Operator:",
@@ -1426,6 +1432,8 @@ const TEXT_JA: UiText = UiText {
     card_verify_desc: "生成された監査ログ（.audit.jsonl）とマニフェスト（.manifest.json）を照合し、1文字の改ざんや末尾行削除を検知します。",
 
     btn_running_busy: "処理を実行中...",
+    btn_cancel_job: "■ 中止",
+    msg_job_cancelled: "ユーザーの要求により作業を中止しました。",
     case_meta_header: "案件記録情報（任意 · 既定値が自動入力されます）",
     label_case_id: "案件番号 (Case ID):",
     label_operator: "担当者 (Operator):",

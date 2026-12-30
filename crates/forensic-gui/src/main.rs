@@ -264,6 +264,51 @@ mod tests {
         assert!(parsed.1.contains('T'));
         assert_eq!(parsed.2, r"C:\Users\demo\report.pdf");
 
+        // 3. Verify UTC timestamp helper, cooperative cancellation, and same-drive RecycleBin safety guard
+        assert_eq!(
+            forensic_audit::format_unix_secs_utc_iso8601(1_798_588_800),
+            "2026-12-30T00:00:00Z"
+        );
+        let now_iso = forensic_audit::current_utc_iso8601();
+        assert!(now_iso.ends_with('Z') && now_iso.len() == 20);
+
+        use std::sync::atomic::AtomicBool;
+        let cancel_flag = AtomicBool::new(true);
+        let cancelled_scan = crate::quick_recovery::scan_recently_deleted_with_cancel(
+            &QuickSourceKind::ImageFile { path: img_path },
+            Some(&cancel_flag),
+        );
+        assert!(cancelled_scan.is_err());
+
+        #[cfg(windows)]
+        {
+            use crate::quick_recovery::{QuickDeletedItem, QuickItemBacking};
+            let rb_item = QuickDeletedItem {
+                selected: true,
+                item_key: String::from("rb:C:\\$Recycle.Bin\\S-1-5-21\\$R123456.mp4"),
+                file_name: String::from("clip.mp4"),
+                original_path: String::from("C:\\Users\\demo\\clip.mp4"),
+                size_bytes: 1024,
+                deleted_or_modified_time: String::from("2026-12-30T00:00:00Z"),
+                source_label: String::from("RecycleBin"),
+                backing: QuickItemBacking::RecycleBinFile {
+                    data_file_path: std::path::PathBuf::from(
+                        r"C:\$Recycle.Bin\S-1-5-21\$R123456.mp4",
+                    ),
+                },
+            };
+            let same_drive_target = std::path::PathBuf::from(r"C:\__forensic_should_never_exist__");
+            let blocked = recover_selected_items(&[rb_item], &same_drive_target);
+            assert!(
+                blocked.is_err(),
+                "expected same-drive RecycleBin recovery to be blocked"
+            );
+            assert!(
+                !same_drive_target.exists(),
+                "must not create output directory before safety block"
+            );
+        }
+
         Ok(())
     }
 }
