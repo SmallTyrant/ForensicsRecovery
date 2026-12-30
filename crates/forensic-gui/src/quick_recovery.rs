@@ -1,0 +1,593 @@
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use forensic_core::{
+    sanitize_output_filename, ArtifactRecord, BlockDevice, ForensicError, ReadStatus,
+    RecoveryStatus, ScannedEntry, StructuralCheckState,
+};
+use forensic_fs::{decode_ntfs_filetime_utc, detect_adapter, MapfileRecoveryReader};
+use forensic_io::{
+    enumerate_raw_disks, is_linux_whole_disk_name, is_macos_raw_whole_disk_name,
+    is_windows_physical_drive_path, FileBlockDevice, RawDiskDevice,
+};
+use forensic_partition::{analyze_disk_partitions, HuntMode};
+
+/// Read-only slice adapter over a partition region of an underlying [`BlockDevice`].
+struct PartitionSliceDevice {
+    inner: Arc<dyn BlockDevice>,
+    offset: u64,
+    len: u64,
+}
+
+impl PartitionSliceDevice {
+    fn new(inner: Arc<dyn BlockDevice>, offset: u64, len: u64) -> Self {
+        Self { inner, offset, len }
+    }
+}
+
+impl BlockDevice for PartitionSliceDevice {
+    fn device_id(&self) -> &str {
+        self.inner.device_id()
+    }
+
+    fn size_bytes(&self) -> u64 {
+        self.len
+    }
+
+    fn sector_size(&self) -> u32 {
+        self.inner.sector_size()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> forensic_core::CoreResult<ReadStatus> {
+        if buf.is_empty() {
+            return Ok(ReadStatus::Full);
+        }
+        if offset >= self.len {
+            return Ok(ReadStatus::Partial { bytes_read: 0 });
+        }
+        let max_len = ((self.len - offset) as usize).min(buf.len());
+        self.inner
+            .read_at(self.offset.saturating_add(offset), &mut buf[..max_len])
+    }
+}
+
+/// Source target selectable in Quick (Standard) Recovery mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuickSourceKind {
+    LogicalDrive {
+        drive_root: PathBuf,
+        volume_path: String,
+    },
+    PhysicalDisk {
+        device_path: String,
+    },
+    ImageFile {
+        path: PathBuf,
+    },
+}
+
+impl QuickSourceKind {
+    pub fn display_key(&self) -> String {
+        match self {
+            Self::LogicalDrive { drive_root, .. } => drive_root.display().to_string(),
+            Self::PhysicalDisk { device_path } => device_path.clone(),
+            Self::ImageFile { path } => path.display().to_string(),
+        }
+    }
+}
+
+/// Clickable disk / drive card presented in Quick Recovery mode.
+#[derive(Debug, Clone)]
+pub struct QuickDiskChoice {
+    pub id: String,
+    pub display_name: String,
+    pub detail: String,
+    pub source: QuickSourceKind,
+}
+
+/// Internal backing locator used to recover a single checked deleted item.
+#[derive(Debug, Clone)]
+pub enum QuickItemBacking {
+    FilesystemEntry {
+        source: QuickSourceKind,
+        partition_offset: u64,
+        partition_len: u64,
+        entry: Box<ScannedEntry>,
+    },
+    RecycleBinFile {
+        data_file_path: PathBuf,
+    },
+}
+
+/// A recently deleted file row displayed with a checkbox in Quick Recovery mode.
+#[derive(Debug, Clone)]
+pub struct QuickDeletedItem {
+    pub selected: bool,
+    pub item_key: String,
+    pub file_name: String,
+    pub original_path: String,
+    pub size_bytes: u64,
+    pub deleted_or_modified_time: String,
+    pub source_label: String,
+    pub backing: QuickItemBacking,
+}
+
+/// Result returned from scanning a selected disk/drive/image for recently deleted files.
+#[derive(Debug, Clone)]
+pub struct QuickScanResult {
+    pub items: Vec<QuickDeletedItem>,
+    pub note: Option<String>,
+}
+
+/// Result returned after recovering the user's checked files.
+#[derive(Debug, Clone)]
+pub struct QuickRecoverSummary {
+    pub recovered_count: usize,
+    pub failed_count: usize,
+    pub total_recovered_bytes: u64,
+    pub output_dir: PathBuf,
+    pub detail_log: String,
+    pub artifacts: Vec<ArtifactRecord>,
+}
+
+/// Enumerates mounted drive letters (Windows) and accessible physical disks for Quick Recovery.
+pub fn enumerate_quick_disks() -> Vec<QuickDiskChoice> {
+    let mut choices = Vec::new();
+
+    #[cfg(target_os = "windows")]
+    {
+        for letter in 'A'..='Z' {
+            let root = format!("{letter}:\\");
+            let root_path = PathBuf::from(&root);
+            if root_path.exists() {
+                let vol_path = format!(r"\\.\{letter}:");
+                choices.push(QuickDiskChoice {
+                    id: root.clone(),
+                    display_name: format!("{letter}: 드라이브 ({root})"),
+                    detail: String::from("Mounted Volume / Recycle Bin"),
+                    source: QuickSourceKind::LogicalDrive {
+                        drive_root: root_path,
+                        volume_path: vol_path,
+                    },
+                });
+            }
+        }
+    }
+
+    if let Ok(raw_disks) = enumerate_raw_disks() {
+        for disk in raw_disks {
+            let gb = disk.size_bytes / (1024 * 1024 * 1024);
+            let detail = format!("{} · {} GB", disk.model, gb);
+            choices.push(QuickDiskChoice {
+                id: disk.device_path.clone(),
+                display_name: disk.device_path.clone(),
+                detail,
+                source: QuickSourceKind::PhysicalDisk {
+                    device_path: disk.device_path,
+                },
+            });
+        }
+    }
+
+    choices
+}
+
+fn open_source_readonly(source: &QuickSourceKind) -> Result<Arc<dyn BlockDevice>, String> {
+    match source {
+        QuickSourceKind::LogicalDrive { volume_path, .. } => {
+            let dev = RawDiskDevice::open_readonly(volume_path).map_err(|e| e.to_string())?;
+            Ok(Arc::new(dev))
+        }
+        QuickSourceKind::PhysicalDisk { device_path } => {
+            let dev = RawDiskDevice::open_readonly(device_path).map_err(|e| e.to_string())?;
+            Ok(Arc::new(dev))
+        }
+        QuickSourceKind::ImageFile { path } => {
+            let path_str = path.display().to_string();
+            let looks_raw = is_windows_physical_drive_path(&path_str)
+                || path_str.strip_prefix("/dev/").is_some_and(|n| {
+                    is_linux_whole_disk_name(n) || is_macos_raw_whole_disk_name(n)
+                });
+            if looks_raw {
+                let dev = RawDiskDevice::open_readonly(&path_str).map_err(|e| e.to_string())?;
+                Ok(Arc::new(dev))
+            } else {
+                let dev = FileBlockDevice::open(path).map_err(|e| e.to_string())?;
+                Ok(Arc::new(dev))
+            }
+        }
+    }
+}
+
+fn best_timestamp_for_entry(entry: &ScannedEntry) -> String {
+    for key in ["deleted", "modified", "changed", "created", "accessed"] {
+        if let Some(ts) = entry.timestamps_utc.get(key) {
+            return ts.value.clone();
+        }
+    }
+    entry
+        .timestamps_utc
+        .values()
+        .next()
+        .map(|ts| ts.value.clone())
+        .unwrap_or_default()
+}
+
+/// Parses a Windows `$Recycle.Bin` `$I*` metadata file (Vista/Win7 v1 and Win10/11 v2)
+/// returning `(original_size_bytes, deleted_utc_iso8601, original_path)`.
+pub fn parse_windows_recycle_bin_i_file(bytes: &[u8]) -> Option<(u64, String, String)> {
+    if bytes.len() < 28 {
+        return None;
+    }
+    let version = u64::from_le_bytes(bytes[0..8].try_into().ok()?);
+    let file_size = u64::from_le_bytes(bytes[8..16].try_into().ok()?);
+    let deleted_filetime = u64::from_le_bytes(bytes[16..24].try_into().ok()?);
+    let deleted_iso = decode_ntfs_filetime_utc(deleted_filetime)
+        .map(|t| t.value)
+        .unwrap_or_default();
+
+    let utf16_slice = match version {
+        1 => {
+            // Header v1: path starts at offset 24 (null-terminated UTF-16LE)
+            &bytes[24..]
+        }
+        2 => {
+            // Header v2: offset 24..28 is u32 char count, path starts at offset 28
+            let char_len = u32::from_le_bytes(bytes[24..28].try_into().ok()?) as usize;
+            let byte_len = char_len.saturating_mul(2);
+            let end = 28usize.saturating_add(byte_len).min(bytes.len());
+            &bytes[28..end]
+        }
+        _ => return None,
+    };
+
+    let mut code_units = Vec::with_capacity(utf16_slice.len() / 2);
+    for &[lo, hi] in utf16_slice.as_chunks::<2>().0 {
+        let cu = u16::from_le_bytes([lo, hi]);
+        if cu == 0 {
+            break;
+        }
+        code_units.push(cu);
+    }
+    let orig_path = String::from_utf16_lossy(&code_units);
+    if orig_path.trim().is_empty() {
+        return None;
+    }
+    Some((file_size, deleted_iso, orig_path))
+}
+
+fn scan_windows_recycle_bin(drive_root: &Path) -> Vec<QuickDeletedItem> {
+    let mut items = Vec::new();
+    let rb_root = drive_root.join("$Recycle.Bin");
+    let Ok(sid_dirs) = fs::read_dir(&rb_root) else {
+        return items;
+    };
+
+    for sid_entry in sid_dirs.flatten() {
+        let sid_path = sid_entry.path();
+        if !sid_path.is_dir() {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&sid_path) else {
+            continue;
+        };
+        for file_entry in entries.flatten() {
+            let p = file_entry.path();
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let Some(suffix) = name.strip_prefix("$I") else {
+                continue;
+            };
+            let data_path = sid_path.join(format!("$R{suffix}"));
+            if !data_path.is_file() {
+                continue;
+            }
+            let Ok(meta_bytes) = fs::read(&p) else {
+                continue;
+            };
+            let Some((orig_size, deleted_time, orig_path)) =
+                parse_windows_recycle_bin_i_file(&meta_bytes)
+            else {
+                continue;
+            };
+
+            let file_name = Path::new(&orig_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(String::from)
+                .unwrap_or_else(|| format!("deleted_{suffix}"));
+            let actual_size = fs::metadata(&data_path)
+                .map(|m| m.len())
+                .unwrap_or(orig_size);
+
+            items.push(QuickDeletedItem {
+                selected: false,
+                item_key: format!("rb:{}", data_path.display()),
+                file_name,
+                original_path: orig_path,
+                size_bytes: actual_size,
+                deleted_or_modified_time: deleted_time,
+                source_label: String::from("RecycleBin"),
+                backing: QuickItemBacking::RecycleBinFile {
+                    data_file_path: data_path,
+                },
+            });
+        }
+    }
+
+    items
+}
+
+fn scan_raw_filesystem_deleted(
+    source: &QuickSourceKind,
+    dev: Arc<dyn BlockDevice>,
+) -> Result<Vec<QuickDeletedItem>, String> {
+    let mut regions: Vec<(u64, u64)> = Vec::new();
+    if let Ok(analysis) = analyze_disk_partitions(dev.as_ref(), HuntMode::FastAligned1MiB, false) {
+        for part in analysis.partitions {
+            if part.size_bytes > 0 {
+                regions.push((part.start_offset_bytes, part.size_bytes));
+            }
+        }
+    }
+    if regions.is_empty() && dev.size_bytes() > 0 {
+        regions.push((0, dev.size_bytes()));
+    }
+
+    let mut items = Vec::new();
+    for (offset, len) in regions {
+        let slice = PartitionSliceDevice::new(Arc::clone(&dev), offset, len);
+        let adapter = match detect_adapter(&slice) {
+            Ok(Some(a)) => a,
+            _ => continue,
+        };
+        let entries = match adapter.scan_entries(&slice) {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        for entry in entries {
+            if !entry.is_deleted {
+                continue;
+            }
+            let ts = best_timestamp_for_entry(&entry);
+            let key = format!("fs:{offset}:{}", entry.entry_id);
+            items.push(QuickDeletedItem {
+                selected: false,
+                item_key: key,
+                file_name: entry.file_name.clone(),
+                original_path: entry.original_path.clone(),
+                size_bytes: entry.size_bytes,
+                deleted_or_modified_time: ts,
+                source_label: entry.discovery_method.clone(),
+                backing: QuickItemBacking::FilesystemEntry {
+                    source: source.clone(),
+                    partition_offset: offset,
+                    partition_len: len,
+                    entry: Box::new(entry),
+                },
+            });
+        }
+    }
+
+    Ok(items)
+}
+
+/// Scans `source` read-only and returns recently deleted files sorted by most recent timestamp first.
+pub fn scan_recently_deleted(source: &QuickSourceKind) -> Result<QuickScanResult, String> {
+    let mut items = Vec::new();
+    let mut note = None;
+
+    match source {
+        QuickSourceKind::LogicalDrive { drive_root, .. } => {
+            // 1. Always collect Windows Recycle Bin entries if present (works without Admin!)
+            let rb_items = scan_windows_recycle_bin(drive_root);
+            let rb_count = rb_items.len();
+            items.extend(rb_items);
+
+            // 2. Also attempt raw read-only volume scan (succeeds when elevated as Administrator)
+            match open_source_readonly(source) {
+                Ok(dev) => {
+                    if let Ok(fs_items) = scan_raw_filesystem_deleted(source, dev) {
+                        items.extend(fs_items);
+                    }
+                }
+                Err(err) => {
+                    note = Some(format!(
+                        "Raw volume access requires Administrator privileges ({err}); showing {rb_count} Recycle Bin item(s)."
+                    ));
+                }
+            }
+        }
+        QuickSourceKind::PhysicalDisk { .. } | QuickSourceKind::ImageFile { .. } => {
+            let dev = open_source_readonly(source)?;
+            let fs_items = scan_raw_filesystem_deleted(source, dev)?;
+            items.extend(fs_items);
+        }
+    }
+
+    // Deduplicate by item_key and sort most-recently deleted/modified first
+    let mut seen = HashSet::new();
+    items.retain(|it| seen.insert(it.item_key.clone()));
+    items.sort_by(|a, b| {
+        b.deleted_or_modified_time
+            .cmp(&a.deleted_or_modified_time)
+            .then_with(|| a.file_name.cmp(&b.file_name))
+    });
+
+    Ok(QuickScanResult { items, note })
+}
+
+fn is_output_on_same_drive(source: &QuickSourceKind, output_dir: &Path) -> bool {
+    match source {
+        QuickSourceKind::LogicalDrive { drive_root, .. } => {
+            let src_norm = drive_root.display().to_string().to_ascii_lowercase();
+            let out_norm = output_dir.display().to_string().to_ascii_lowercase();
+            out_norm.starts_with(&src_norm)
+        }
+        QuickSourceKind::ImageFile { path } => {
+            if let (Ok(s), Ok(o)) = (fs::canonicalize(path), fs::canonicalize(output_dir)) {
+                s == o
+            } else {
+                false
+            }
+        }
+        QuickSourceKind::PhysicalDisk { .. } => false,
+    }
+}
+
+/// Recovers ONLY the checked (`selected == true`) items into `output_dir` using sanitized filenames.
+pub fn recover_selected_items(
+    items: &[QuickDeletedItem],
+    output_dir: &Path,
+) -> Result<QuickRecoverSummary, String> {
+    let selected: Vec<&QuickDeletedItem> = items.iter().filter(|i| i.selected).collect();
+    if selected.is_empty() {
+        return Err(String::from("No files selected for recovery."));
+    }
+
+    fs::create_dir_all(output_dir).map_err(|e| format!("Failed to create output folder: {e}"))?;
+
+    // Check output isolation against logical drive source
+    for item in &selected {
+        if let QuickItemBacking::FilesystemEntry { source, .. } = &item.backing {
+            if is_output_on_same_drive(source, output_dir) {
+                return Err(format!(
+                    "Safety block: output folder '{}' is on the same drive as source '{}'. Choose a different drive.",
+                    output_dir.display(),
+                    source.display_key()
+                ));
+            }
+        }
+    }
+
+    let mut recovered_count = 0usize;
+    let mut failed_count = 0usize;
+    let mut total_recovered_bytes = 0u64;
+    let mut artifacts = Vec::new();
+    let mut log_lines = Vec::new();
+    let mut cached_dev: Option<(String, Arc<dyn BlockDevice>)> = None;
+
+    for (idx, item) in selected.iter().enumerate() {
+        let art_id = format!("QREC-{:06}", idx + 1);
+        match &item.backing {
+            QuickItemBacking::RecycleBinFile { data_file_path } => {
+                let safe_name = sanitize_output_filename(&art_id, &item.file_name);
+                let mut dest = output_dir.join(&safe_name);
+                let mut dup = 1u32;
+                while dest.exists() {
+                    dest = output_dir.join(format!("{dup}_{safe_name}"));
+                    dup += 1;
+                }
+                match copy_readonly_file(data_file_path, &dest) {
+                    Ok(bytes) => {
+                        recovered_count += 1;
+                        total_recovered_bytes = total_recovered_bytes.saturating_add(bytes);
+                        log_lines.push(format!(
+                            "[OK] {} -> {} ({} bytes)",
+                            item.file_name,
+                            dest.display(),
+                            bytes
+                        ));
+                    }
+                    Err(err) => {
+                        failed_count += 1;
+                        log_lines.push(format!("[FAIL] {}: {}", item.file_name, err));
+                    }
+                }
+            }
+            QuickItemBacking::FilesystemEntry {
+                source,
+                partition_offset,
+                partition_len,
+                entry,
+            } => {
+                let src_key = source.display_key();
+                let dev = match &cached_dev {
+                    Some((k, d)) if k == &src_key => Arc::clone(d),
+                    _ => match open_source_readonly(source) {
+                        Ok(d) => {
+                            cached_dev = Some((src_key, Arc::clone(&d)));
+                            d
+                        }
+                        Err(err) => {
+                            failed_count += 1;
+                            log_lines.push(format!("[FAIL] {}: {}", item.file_name, err));
+                            continue;
+                        }
+                    },
+                };
+
+                let slice = PartitionSliceDevice::new(dev, *partition_offset, *partition_len);
+                let adapter = match detect_adapter(&slice) {
+                    Ok(Some(a)) => a,
+                    Ok(None) => {
+                        failed_count += 1;
+                        log_lines.push(format!(
+                            "[FAIL] {}: filesystem adapter not detected",
+                            item.file_name
+                        ));
+                        continue;
+                    }
+                    Err(ForensicError::Io(e)) => {
+                        failed_count += 1;
+                        log_lines.push(format!("[FAIL] {}: {e}", item.file_name));
+                        continue;
+                    }
+                    Err(err) => {
+                        failed_count += 1;
+                        log_lines.push(format!("[FAIL] {}: {err}", item.file_name));
+                        continue;
+                    }
+                };
+
+                let reader =
+                    MapfileRecoveryReader::new(&slice, adapter.as_ref(), None, *partition_offset);
+                match reader.recover_entry_to_dir(
+                    &art_id,
+                    entry,
+                    output_dir,
+                    StructuralCheckState::NotApplicable,
+                ) {
+                    Ok(rec) => {
+                        if matches!(rec.status, RecoveryStatus::Failed { .. }) {
+                            failed_count += 1;
+                            log_lines.push(format!("[FAIL] {}: {:?}", item.file_name, rec.status));
+                        } else {
+                            recovered_count += 1;
+                            total_recovered_bytes =
+                                total_recovered_bytes.saturating_add(rec.recovered_bytes);
+                            log_lines.push(format!(
+                                "[OK] {} ({} bytes, {})",
+                                rec.file_name, rec.recovered_bytes, rec.coverage_percent
+                            ));
+                        }
+                        artifacts.push(rec);
+                    }
+                    Err(err) => {
+                        failed_count += 1;
+                        log_lines.push(format!("[FAIL] {}: {err}", item.file_name));
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(QuickRecoverSummary {
+        recovered_count,
+        failed_count,
+        total_recovered_bytes,
+        output_dir: output_dir.to_path_buf(),
+        detail_log: log_lines.join("\n"),
+        artifacts,
+    })
+}
+
+fn copy_readonly_file(src: &Path, dst: &Path) -> io::Result<u64> {
+    let mut reader = File::open(src)?;
+    let mut writer = File::create(dst)?;
+    io::copy(&mut reader, &mut writer)
+}

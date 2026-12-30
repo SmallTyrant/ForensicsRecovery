@@ -11,12 +11,16 @@ use forensic_audit::{current_binary_sha256, GIT_COMMIT_HASH, LEGAL_DISCLAIMER, T
 use forensic_core::RecoveryStatus;
 
 use crate::i18n::{ui_text, GuiSettings, HelpId, UiLanguage};
+use crate::quick_recovery::{QuickDeletedItem, QuickDiskChoice, QuickSourceKind};
 use crate::theme::{
     apply_language_fonts, configure_cjk_fonts_and_light_theme, format_human_bytes, status_badge,
     ACCENT_BLUE, ACCENT_BLUE_HOVER, ACCENT_BLUE_LIGHT, BADGE_GREEN_BG, BADGE_GREEN_FG,
     BADGE_RED_BG, BADGE_RED_FG, BG_CARD, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
 };
-use crate::worker::{execute_gui_job, GuiDeviceRow, GuiJobOutcome, GuiJobRequest};
+use crate::worker::{
+    execute_gui_job, run_quick_list_disks, run_quick_recover_selected, run_quick_scan_deleted,
+    GuiDeviceRow, GuiJobOutcome, GuiJobRequest, QuickWorkerEvent,
+};
 
 const FORM_LABEL_WIDTH: f32 = 165.0;
 const FORM_INPUT_WIDTH: f32 = 430.0;
@@ -36,6 +40,12 @@ pub enum ActiveScreen {
     Devices,
     VerifyAudit,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecoverSubMode {
+    Standard,
+    Forensic,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,7 +69,17 @@ pub struct ForensicGuiApp {
     case_id: String,
     operator: String,
 
-    // 1. Recover state
+    // 1. Recover state (sub-modes: Standard Quick Recovery + Forensic Recovery)
+    recover_sub_mode: RecoverSubMode,
+    quick_disks: Vec<QuickDiskChoice>,
+    quick_selected_disk_id: Option<String>,
+    quick_deleted_items: Vec<QuickDeletedItem>,
+    quick_scan_note: Option<String>,
+    quick_has_scanned: bool,
+    quick_search: String,
+    quick_output_dir: String,
+    quick_rx: Option<Receiver<QuickWorkerEvent>>,
+
     recover_input: String,
     recover_mapfile: String,
     recover_output_dir: String,
@@ -121,6 +141,16 @@ impl ForensicGuiApp {
             binary_sha_short,
             case_id,
             operator,
+
+            recover_sub_mode: RecoverSubMode::Standard,
+            quick_disks: Vec::new(),
+            quick_selected_disk_id: None,
+            quick_deleted_items: Vec::new(),
+            quick_scan_note: None,
+            quick_has_scanned: false,
+            quick_search: String::new(),
+            quick_output_dir: String::new(),
+            quick_rx: None,
 
             recover_input: String::new(),
             recover_mapfile: String::new(),
@@ -186,6 +216,59 @@ impl ForensicGuiApp {
         });
     }
 
+    fn spawn_quick_list_disks(&mut self, ctx: &egui::Context) {
+        if self.worker_rx.is_some() || self.quick_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let repaint_ctx = ctx.clone();
+        self.quick_rx = Some(rx);
+        thread::spawn(move || {
+            let ev = run_quick_list_disks();
+            let _ = tx.send(ev);
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    fn spawn_quick_scan(&mut self, ctx: &egui::Context, label: &str, source: QuickSourceKind) {
+        if self.worker_rx.is_some() || self.quick_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let repaint_ctx = ctx.clone();
+        self.running_job_label = Some(String::from(label));
+        self.quick_selected_disk_id = Some(source.display_key());
+        self.last_outcome = None;
+        self.quick_rx = Some(rx);
+        thread::spawn(move || {
+            let ev = run_quick_scan_deleted(source);
+            let _ = tx.send(ev);
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    fn spawn_quick_recover(
+        &mut self,
+        ctx: &egui::Context,
+        label: &str,
+        items: Vec<QuickDeletedItem>,
+        output_dir: PathBuf,
+    ) {
+        if self.worker_rx.is_some() || self.quick_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let repaint_ctx = ctx.clone();
+        let job_lang = self.lang();
+        self.running_job_label = Some(String::from(label));
+        self.quick_rx = Some(rx);
+        thread::spawn(move || {
+            let ev = run_quick_recover_selected(items, output_dir, job_lang);
+            let _ = tx.send(ev);
+            repaint_ctx.request_repaint();
+        });
+    }
+
     fn poll_worker(&mut self) {
         let finished = match &self.worker_rx {
             Some(rx) => rx.try_recv().ok(),
@@ -198,6 +281,37 @@ impl ForensicGuiApp {
             self.running_job_label = None;
             self.worker_rx = None;
             self.last_outcome = Some(outcome);
+        }
+
+        let quick_ev = match &self.quick_rx {
+            Some(rx) => rx.try_recv().ok(),
+            None => None,
+        };
+        if let Some(ev) = quick_ev {
+            self.quick_rx = None;
+            match ev {
+                QuickWorkerEvent::DisksEnumerated(disks) => {
+                    self.quick_disks = disks;
+                }
+                QuickWorkerEvent::ScanFinished(res) => {
+                    self.running_job_label = None;
+                    self.quick_has_scanned = true;
+                    match res {
+                        Ok(scan) => {
+                            self.quick_deleted_items = scan.items;
+                            self.quick_scan_note = scan.note;
+                        }
+                        Err(err) => {
+                            self.quick_deleted_items.clear();
+                            self.quick_scan_note = Some(err);
+                        }
+                    }
+                }
+                QuickWorkerEvent::RecoverFinished(outcome) => {
+                    self.running_job_label = None;
+                    self.last_outcome = Some(outcome);
+                }
+            }
         }
     }
 
@@ -666,6 +780,9 @@ impl ForensicGuiApp {
                             self.switch_screen(target);
                             if target == ActiveScreen::Devices && self.cached_devices.is_empty() {
                                 self.spawn_job(ctx, t.progress_devices, GuiJobRequest::ListDevices);
+                            } else if target == ActiveScreen::Recover && self.quick_disks.is_empty()
+                            {
+                                self.spawn_quick_list_disks(ctx);
                             }
                         }
                     }
@@ -901,6 +1018,8 @@ impl ForensicGuiApp {
                         self.switch_screen(*target);
                         if *target == ActiveScreen::Devices {
                             self.spawn_job(ctx, t.progress_devices, GuiJobRequest::ListDevices);
+                        } else if *target == ActiveScreen::Recover && self.quick_disks.is_empty() {
+                            self.spawn_quick_list_disks(ctx);
                         }
                     }
 
@@ -939,6 +1058,347 @@ impl ForensicGuiApp {
     }
 
     fn render_recover_screen(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let t = ui_text(self.lang());
+
+        // Sub-menu bar splitting File Recovery into Standard (Quick) Mode and Forensic Mode
+        Frame::NONE
+            .fill(BG_CARD)
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(14, 10))
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .show(ui, |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), FORM_ROW_HEIGHT),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        let modes = [
+                            (RecoverSubMode::Standard, t.recover_mode_standard),
+                            (RecoverSubMode::Forensic, t.recover_mode_forensic),
+                        ];
+                        for (mode, label) in modes {
+                            let active = self.recover_sub_mode == mode;
+                            let btn = egui::Button::new(
+                                RichText::new(label).size(13.8).strong().color(if active {
+                                    Color32::WHITE
+                                } else {
+                                    TEXT_PRIMARY
+                                }),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend)
+                            .min_size(egui::vec2(170.0, FORM_ROW_HEIGHT))
+                            .fill(if active { ACCENT_BLUE } else { Color32::WHITE })
+                            .stroke(Stroke::new(
+                                1.2_f32,
+                                if active { ACCENT_BLUE } else { BORDER_SUBTLE },
+                            ))
+                            .corner_radius(CornerRadius::same(7));
+
+                            if ui.add(btn).clicked() {
+                                self.recover_sub_mode = mode;
+                                self.last_outcome = None;
+                                if mode == RecoverSubMode::Standard && self.quick_disks.is_empty() {
+                                    self.spawn_quick_list_disks(ctx);
+                                }
+                            }
+                            ui.add_space(6.0);
+                        }
+                    },
+                );
+            });
+
+        ui.add_space(10.0);
+
+        match self.recover_sub_mode {
+            RecoverSubMode::Standard => self.render_quick_recover_mode(ctx, ui),
+            RecoverSubMode::Forensic => self.render_forensic_recover_mode(ctx, ui),
+        }
+    }
+
+    fn render_quick_recover_mode(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let t = ui_text(self.lang());
+        let busy = self.worker_rx.is_some() || self.quick_rx.is_some();
+
+        Frame::NONE
+            .fill(BG_CARD)
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(20))
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .show(ui, |ui| {
+                ui.label(RichText::new(t.quick_title).size(19.0).strong());
+                ui.label(RichText::new(t.quick_desc).color(TEXT_MUTED));
+                ui.add_space(12.0);
+
+                // Step 1: Clickable disks / drives + Refresh + Image File picker
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), FORM_ROW_HEIGHT),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.label(
+                            RichText::new(t.quick_pick_disk_header)
+                                .size(14.5)
+                                .strong()
+                                .color(TEXT_PRIMARY),
+                        );
+                        ui.add_space(10.0);
+                        let refresh_btn = egui::Button::new(
+                            RichText::new(t.quick_btn_refresh_disks)
+                                .size(13.0)
+                                .color(TEXT_PRIMARY),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .min_size(egui::vec2(120.0, 30.0))
+                        .corner_radius(CornerRadius::same(6));
+                        if ui.add_enabled(!busy, refresh_btn).clicked() {
+                            self.spawn_quick_list_disks(ctx);
+                        }
+
+                        ui.add_space(4.0);
+                        let img_btn = egui::Button::new(
+                            RichText::new(t.quick_btn_pick_image)
+                                .size(13.0)
+                                .color(ACCENT_BLUE_HOVER),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .min_size(egui::vec2(130.0, 30.0))
+                        .fill(ACCENT_BLUE_LIGHT)
+                        .stroke(Stroke::new(1.0_f32, ACCENT_BLUE))
+                        .corner_radius(CornerRadius::same(6));
+                        if ui.add_enabled(!busy, img_btn).clicked() {
+                            if let Some(p) = rfd::FileDialog::new().pick_file() {
+                                self.spawn_quick_scan(
+                                    ctx,
+                                    t.quick_progress_scan,
+                                    QuickSourceKind::ImageFile { path: p },
+                                );
+                            }
+                        }
+                    },
+                );
+                ui.add_space(8.0);
+
+                // Clickable disk buttons wrapped cleanly
+                let disks_snapshot = self.quick_disks.clone();
+                let mut clicked_source: Option<QuickSourceKind> = None;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                    for disk in &disks_snapshot {
+                        let is_selected = self
+                            .quick_selected_disk_id
+                            .as_deref()
+                            .is_some_and(|sel| sel == disk.id);
+                        let label = format!("{}\n{}", disk.display_name, disk.detail);
+                        let disk_btn =
+                            egui::Button::new(RichText::new(label).size(12.8).strong().color(
+                                if is_selected {
+                                    Color32::WHITE
+                                } else {
+                                    TEXT_PRIMARY
+                                },
+                            ))
+                            .wrap_mode(egui::TextWrapMode::Extend)
+                            .min_size(egui::vec2(175.0, 50.0))
+                            .fill(if is_selected {
+                                ACCENT_BLUE
+                            } else {
+                                Color32::WHITE
+                            })
+                            .stroke(Stroke::new(
+                                if is_selected { 1.5_f32 } else { 1.0_f32 },
+                                if is_selected {
+                                    ACCENT_BLUE
+                                } else {
+                                    BORDER_SUBTLE
+                                },
+                            ))
+                            .corner_radius(CornerRadius::same(8));
+
+                        if ui.add_enabled(!busy, disk_btn).clicked() {
+                            clicked_source = Some(disk.source.clone());
+                        }
+                    }
+                });
+                if let Some(src) = clicked_source {
+                    self.spawn_quick_scan(ctx, t.quick_progress_scan, src);
+                }
+
+                if let Some(ref note) = self.quick_scan_note {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(note).size(12.2).color(TEXT_MUTED));
+                }
+
+                ui.add_space(12.0);
+                ui.separator();
+                ui.add_space(10.0);
+
+                // Step 2: Recently deleted files table with checkboxes
+                let selected_count = self
+                    .quick_deleted_items
+                    .iter()
+                    .filter(|i| i.selected)
+                    .count();
+                let total_count = self.quick_deleted_items.len();
+
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), FORM_ROW_HEIGHT),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} ({selected_count}/{total_count})",
+                                t.quick_list_header
+                            ))
+                            .size(14.5)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                        );
+                        ui.add_space(10.0);
+                        ui.add_sized(
+                            egui::vec2(210.0, 30.0),
+                            egui::TextEdit::singleline(&mut self.quick_search)
+                                .hint_text(t.search_hint)
+                                .vertical_align(Align::Center)
+                                .margin(Margin::symmetric(8, 5)),
+                        );
+                        ui.add_space(6.0);
+                        let sel_all = egui::Button::new(
+                            RichText::new(t.quick_btn_select_all)
+                                .size(12.8)
+                                .color(TEXT_PRIMARY),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .min_size(egui::vec2(84.0, 30.0))
+                        .corner_radius(CornerRadius::same(6));
+                        if ui.add_enabled(total_count > 0, sel_all).clicked() {
+                            for item in &mut self.quick_deleted_items {
+                                item.selected = true;
+                            }
+                        }
+
+                        let desel_all = egui::Button::new(
+                            RichText::new(t.quick_btn_deselect_all)
+                                .size(12.8)
+                                .color(TEXT_PRIMARY),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .min_size(egui::vec2(84.0, 30.0))
+                        .corner_radius(CornerRadius::same(6));
+                        if ui.add_enabled(selected_count > 0, desel_all).clicked() {
+                            for item in &mut self.quick_deleted_items {
+                                item.selected = false;
+                            }
+                        }
+                    },
+                );
+                ui.add_space(8.0);
+
+                if !self.quick_has_scanned {
+                    ui.label(RichText::new(t.quick_empty_hint).color(TEXT_MUTED));
+                } else if self.quick_deleted_items.is_empty() {
+                    ui.label(RichText::new(t.quick_no_deleted).color(TEXT_MUTED));
+                } else {
+                    let q = self.quick_search.trim().to_lowercase();
+                    egui::ScrollArea::vertical()
+                        .id_salt("quick_deleted_files_scroll")
+                        .max_height(260.0)
+                        .show(ui, |ui| {
+                            egui::Grid::new("quick_deleted_files_grid")
+                                .striped(true)
+                                .min_row_height(28.0)
+                                .spacing([12.0, 6.0])
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new("✓").strong());
+                                    ui.label(RichText::new(t.col_art_name).strong());
+                                    ui.label(RichText::new(t.col_art_size).strong());
+                                    ui.label(RichText::new(t.quick_col_time).strong());
+                                    ui.label(RichText::new(t.col_art_method).strong());
+                                    ui.label(RichText::new(t.col_art_path).strong());
+                                    ui.end_row();
+
+                                    for item in &mut self.quick_deleted_items {
+                                        if !q.is_empty()
+                                            && !item.file_name.to_lowercase().contains(&q)
+                                            && !item.original_path.to_lowercase().contains(&q)
+                                        {
+                                            continue;
+                                        }
+                                        ui.checkbox(&mut item.selected, "");
+                                        ui.label(RichText::new(&item.file_name).strong());
+                                        ui.label(format_human_bytes(item.size_bytes));
+                                        ui.monospace(if item.deleted_or_modified_time.is_empty() {
+                                            "-"
+                                        } else {
+                                            &item.deleted_or_modified_time
+                                        });
+                                        ui.label(&item.source_label);
+                                        ui.label(&item.original_path);
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                }
+
+                ui.add_space(12.0);
+                ui.separator();
+                ui.add_space(10.0);
+
+                // Step 3: Output folder & Recover Selected button
+                Self::render_form_row(ui, |ui| {
+                    Self::render_form_label(ui, t.quick_outdir_label, true);
+                    Self::render_form_text_input(
+                        ui,
+                        &mut self.quick_output_dir,
+                        t.recover_hint_outdir,
+                        FORM_INPUT_WIDTH,
+                    );
+                    if self.form_button_with_help(
+                        ui,
+                        t.btn_browse_folder,
+                        HelpId::PickRecoverOutputDir,
+                    ) {
+                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                            self.quick_output_dir = dir.display().to_string();
+                        }
+                    }
+                });
+
+                ui.add_space(8.0);
+                let ready = selected_count > 0 && !self.quick_output_dir.trim().is_empty();
+                let run_label = format!("{} ({selected_count})", t.quick_btn_recover_selected);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), ACTION_BTN_SIZE.y),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        let btn = egui::Button::new(
+                            RichText::new(if busy { t.btn_running_busy } else { &run_label })
+                                .size(15.0)
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .min_size(ACTION_BTN_SIZE)
+                        .fill(if ready && !busy {
+                            ACCENT_BLUE
+                        } else {
+                            Color32::from_rgb(148, 163, 184)
+                        })
+                        .corner_radius(CornerRadius::same(8));
+
+                        if ui.add_enabled(ready && !busy, btn).clicked() {
+                            let items_clone = self.quick_deleted_items.clone();
+                            let out_dir = PathBuf::from(self.quick_output_dir.trim());
+                            self.spawn_quick_recover(
+                                ctx,
+                                t.quick_progress_recover,
+                                items_clone,
+                                out_dir,
+                            );
+                        }
+                    },
+                );
+            });
+    }
+
+    fn render_forensic_recover_mode(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let t = ui_text(self.lang());
         Frame::NONE
             .fill(BG_CARD)

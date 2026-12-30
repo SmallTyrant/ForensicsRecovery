@@ -7,6 +7,7 @@
 
 mod app;
 mod i18n;
+mod quick_recovery;
 mod theme;
 mod worker;
 
@@ -199,6 +200,69 @@ mod tests {
         assert_eq!(en_lbl, "Verified Full");
         assert!(ja_lbl.contains("完全復元"));
         assert_eq!(format_human_bytes(1024 * 1024), "1.0 MB");
+
+        Ok(())
+    }
+
+    #[test]
+    fn quick_recovery_scans_deleted_and_recovers_only_checked_files(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::quick_recovery::{
+            parse_windows_recycle_bin_i_file, recover_selected_items, scan_recently_deleted,
+            QuickSourceKind,
+        };
+
+        // 1. Build a FAT32 image with TWO deleted files: KEEP.TXT and SKIP.TXT
+        let mut img = build_synthetic_fat32_with_pdf();
+        let data_start = 40 * 512usize;
+        // Mark first entry (HELLO.TXT -> 0xE5 + "ELLO   TXT") as deleted
+        img[data_start] = 0xE5;
+        // Add second deleted entry at offset +32 pointing to cluster 4
+        let e2 = data_start + 32;
+        img[e2..e2 + 11].copy_from_slice(b"\xE5KIP    TXT");
+        img[e2 + 11] = 0x20;
+        img[e2 + 26..e2 + 28].copy_from_slice(&4u16.to_le_bytes());
+        img[e2 + 28..e2 + 32].copy_from_slice(&9u32.to_le_bytes());
+        img[data_start + 2048..data_start + 2057].copy_from_slice(b"SKIP_DATA");
+
+        let tmp = TempDir::new()?;
+        let img_path = tmp.path().join("quick_usb.img");
+        fs::write(&img_path, &img)?;
+
+        let scan = scan_recently_deleted(&QuickSourceKind::ImageFile {
+            path: img_path.clone(),
+        })?;
+        assert_eq!(scan.items.len(), 2, "expected 2 deleted FAT32 entries");
+
+        // Check ONLY the first item, leave the second unchecked
+        let mut items = scan.items;
+        items[0].selected = true;
+        items[1].selected = false;
+
+        let out_dir = tmp.path().join("quick_out");
+        let summary = recover_selected_items(&items, &out_dir)?;
+        assert_eq!(summary.recovered_count, 1);
+        assert_eq!(summary.failed_count, 0);
+        assert_eq!(summary.artifacts.len(), 1);
+
+        // 2. Verify Windows $Recycle.Bin $I v2 metadata parser
+        let mut i_meta = Vec::new();
+        i_meta.extend_from_slice(&2u64.to_le_bytes()); // version 2
+        i_meta.extend_from_slice(&4096u64.to_le_bytes()); // size
+        i_meta.extend_from_slice(&133_500_000_000_000_000u64.to_le_bytes()); // FILETIME
+        let path_u16: Vec<u16> = r"C:\Users\demo\report.pdf"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        i_meta.extend_from_slice(&(path_u16.len() as u32).to_le_bytes());
+        for cu in path_u16 {
+            i_meta.extend_from_slice(&cu.to_le_bytes());
+        }
+        let parsed = parse_windows_recycle_bin_i_file(&i_meta)
+            .ok_or("failed to parse Windows $I v2 metadata")?;
+        assert_eq!(parsed.0, 4096);
+        assert!(parsed.1.contains('T'));
+        assert_eq!(parsed.2, r"C:\Users\demo\report.pdf");
 
         Ok(())
     }

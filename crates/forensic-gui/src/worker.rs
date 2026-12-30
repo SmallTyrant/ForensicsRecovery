@@ -6,6 +6,10 @@ use forensic_core::ArtifactRecord;
 use forensic_io::{compute_target_fingerprint_token, enumerate_raw_disks, RawDiskInfo};
 
 use crate::i18n::UiLanguage;
+use crate::quick_recovery::{
+    enumerate_quick_disks, recover_selected_items, scan_recently_deleted, QuickDeletedItem,
+    QuickDiskChoice, QuickScanResult, QuickSourceKind,
+};
 
 /// Discovered physical device row displayed in the GUI device selector & list view.
 #[derive(Debug, Clone)]
@@ -512,6 +516,78 @@ pub fn execute_gui_job(request: GuiJobRequest, lang: UiLanguage) -> GuiJobOutcom
                     }
                 }
             }
+        }
+    }
+}
+
+/// Asynchronous messages for Standard (Quick) Recovery mode background operations.
+#[derive(Debug)]
+pub enum QuickWorkerEvent {
+    DisksEnumerated(Vec<QuickDiskChoice>),
+    ScanFinished(Result<QuickScanResult, String>),
+    RecoverFinished(GuiJobOutcome),
+}
+
+pub fn run_quick_list_disks() -> QuickWorkerEvent {
+    QuickWorkerEvent::DisksEnumerated(enumerate_quick_disks())
+}
+
+pub fn run_quick_scan_deleted(source: QuickSourceKind) -> QuickWorkerEvent {
+    QuickWorkerEvent::ScanFinished(scan_recently_deleted(&source))
+}
+
+pub fn run_quick_recover_selected(
+    items: Vec<QuickDeletedItem>,
+    output_dir: PathBuf,
+    lang: UiLanguage,
+) -> QuickWorkerEvent {
+    let title = match lang {
+        UiLanguage::Korean => "일반 복구 (선택 파일 복구)",
+        UiLanguage::English => "Standard Recovery (Selected Files)",
+        UiLanguage::Japanese => "通常復元（選択ファイル復元）",
+    };
+
+    match recover_selected_items(&items, &output_dir) {
+        Ok(summary) => {
+            let headline = match lang {
+                UiLanguage::Korean => format!(
+                    "선택한 파일 {}개 복구 완료 (실패 {}개 · 총 {} 바이트)",
+                    summary.recovered_count, summary.failed_count, summary.total_recovered_bytes
+                ),
+                UiLanguage::English => format!(
+                    "Recovered {} selected file(s) ({} failed · {} bytes)",
+                    summary.recovered_count, summary.failed_count, summary.total_recovered_bytes
+                ),
+                UiLanguage::Japanese => format!(
+                    "選択したファイル {} 件の復元が完了しました（失敗 {} 件・合計 {} バイト）",
+                    summary.recovered_count, summary.failed_count, summary.total_recovered_bytes
+                ),
+            };
+            QuickWorkerEvent::RecoverFinished(GuiJobOutcome {
+                title: String::from(title),
+                success: summary.failed_count == 0,
+                headline,
+                detail_log: summary.detail_log,
+                openable_folder: Some(summary.output_dir),
+                devices: Vec::new(),
+                recovered_artifacts: summary.artifacts,
+            })
+        }
+        Err(err) => {
+            let headline = match lang {
+                UiLanguage::Korean => format!("선택 복구 실패: {err}"),
+                UiLanguage::English => format!("Selected recovery failed: {err}"),
+                UiLanguage::Japanese => format!("選択復元に失敗しました: {err}"),
+            };
+            QuickWorkerEvent::RecoverFinished(GuiJobOutcome {
+                title: String::from(title),
+                success: false,
+                headline,
+                detail_log: err,
+                openable_folder: None,
+                devices: Vec::new(),
+                recovered_artifacts: Vec::new(),
+            })
         }
     }
 }
