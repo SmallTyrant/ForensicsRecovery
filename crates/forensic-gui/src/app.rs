@@ -1297,43 +1297,185 @@ impl ForensicGuiApp {
                     ui.label(RichText::new(t.quick_no_deleted).color(TEXT_MUTED));
                 } else {
                     let q = self.quick_search.trim().to_lowercase();
-                    egui::ScrollArea::vertical()
+                    let col_chk_w = 34.0;
+                    let col_name_w = 270.0;
+                    let col_size_w = 90.0;
+                    let col_time_w = 175.0;
+                    let col_method_w = 120.0;
+                    let col_path_w = (ui.available_width()
+                        - (col_chk_w + col_name_w + col_size_w + col_time_w + col_method_w + 80.0))
+                        .max(280.0);
+
+                    // Fixed-width header bar (always visible above scroll area)
+                    Frame::NONE
+                        .fill(Color32::from_rgb(241, 245, 249))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(ui.available_width(), 22.0),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                    ui.add_sized(
+                                        egui::vec2(col_chk_w, 20.0),
+                                        egui::Label::new(
+                                            RichText::new("✓").strong().color(TEXT_PRIMARY),
+                                        ),
+                                    );
+                                    ui.add_sized(
+                                        egui::vec2(col_name_w, 20.0),
+                                        egui::Label::new(
+                                            RichText::new(t.col_art_name)
+                                                .strong()
+                                                .color(TEXT_PRIMARY),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.add_sized(
+                                        egui::vec2(col_size_w, 20.0),
+                                        egui::Label::new(
+                                            RichText::new(t.col_art_size)
+                                                .strong()
+                                                .color(TEXT_PRIMARY),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.add_sized(
+                                        egui::vec2(col_time_w, 20.0),
+                                        egui::Label::new(
+                                            RichText::new(t.quick_col_time)
+                                                .strong()
+                                                .color(TEXT_PRIMARY),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.add_sized(
+                                        egui::vec2(col_method_w, 20.0),
+                                        egui::Label::new(
+                                            RichText::new(t.col_art_method)
+                                                .strong()
+                                                .color(TEXT_PRIMARY),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.add_sized(
+                                        egui::vec2(col_path_w, 20.0),
+                                        egui::Label::new(
+                                            RichText::new(t.col_art_path)
+                                                .strong()
+                                                .color(TEXT_PRIMARY),
+                                        )
+                                        .truncate(),
+                                    );
+                                },
+                            );
+                        });
+
+                    ui.add_space(4.0);
+                    egui::ScrollArea::both()
                         .id_salt("quick_deleted_files_scroll")
                         .max_height(260.0)
                         .show(ui, |ui| {
-                            egui::Grid::new("quick_deleted_files_grid")
-                                .striped(true)
-                                .min_row_height(28.0)
-                                .spacing([12.0, 6.0])
-                                .show(ui, |ui| {
-                                    ui.label(RichText::new("✓").strong());
-                                    ui.label(RichText::new(t.col_art_name).strong());
-                                    ui.label(RichText::new(t.col_art_size).strong());
-                                    ui.label(RichText::new(t.quick_col_time).strong());
-                                    ui.label(RichText::new(t.col_art_method).strong());
-                                    ui.label(RichText::new(t.col_art_path).strong());
-                                    ui.end_row();
+                            let mut visible_idx = 0usize;
+                            for item in &mut self.quick_deleted_items {
+                                if !q.is_empty()
+                                    && !item.file_name.to_lowercase().contains(&q)
+                                    && !item.original_path.to_lowercase().contains(&q)
+                                {
+                                    continue;
+                                }
+                                let row_bg = if visible_idx.is_multiple_of(2) {
+                                    Color32::WHITE
+                                } else {
+                                    Color32::from_rgb(248, 250, 252)
+                                };
+                                visible_idx += 1;
 
-                                    for item in &mut self.quick_deleted_items {
-                                        if !q.is_empty()
-                                            && !item.file_name.to_lowercase().contains(&q)
-                                            && !item.original_path.to_lowercase().contains(&q)
-                                        {
-                                            continue;
-                                        }
-                                        ui.checkbox(&mut item.selected, "");
-                                        ui.label(RichText::new(&item.file_name).strong());
-                                        ui.label(format_human_bytes(item.size_bytes));
-                                        ui.monospace(if item.deleted_or_modified_time.is_empty() {
-                                            "-"
-                                        } else {
-                                            &item.deleted_or_modified_time
-                                        });
-                                        ui.label(&item.source_label);
-                                        ui.label(&item.original_path);
-                                        ui.end_row();
-                                    }
-                                });
+                                let time_display = if item.deleted_or_modified_time.is_empty() {
+                                    String::from("-")
+                                } else {
+                                    item.deleted_or_modified_time
+                                        .replace('T', " ")
+                                        .trim_end_matches('Z')
+                                        .to_string()
+                                };
+
+                                Frame::NONE
+                                    .fill(row_bg)
+                                    .inner_margin(Margin::symmetric(8, 4))
+                                    .show(ui, |ui| {
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(ui.available_width(), 24.0),
+                                            Layout::left_to_right(Align::Center),
+                                            |ui| {
+                                                ui.spacing_mut().item_spacing.x = 10.0;
+                                                ui.allocate_ui_with_layout(
+                                                    egui::vec2(col_chk_w, 22.0),
+                                                    Layout::centered_and_justified(
+                                                        egui::Direction::LeftToRight,
+                                                    ),
+                                                    |ui| {
+                                                        ui.checkbox(&mut item.selected, "");
+                                                    },
+                                                );
+                                                ui.add_sized(
+                                                    egui::vec2(col_name_w, 22.0),
+                                                    egui::Label::new(
+                                                        RichText::new(&item.file_name)
+                                                            .strong()
+                                                            .color(TEXT_PRIMARY),
+                                                    )
+                                                    .truncate(),
+                                                )
+                                                .on_hover_text(&item.file_name);
+
+                                                ui.add_sized(
+                                                    egui::vec2(col_size_w, 22.0),
+                                                    egui::Label::new(
+                                                        RichText::new(format_human_bytes(
+                                                            item.size_bytes,
+                                                        ))
+                                                        .color(TEXT_PRIMARY),
+                                                    )
+                                                    .truncate(),
+                                                );
+
+                                                ui.add_sized(
+                                                    egui::vec2(col_time_w, 22.0),
+                                                    egui::Label::new(
+                                                        RichText::new(&time_display)
+                                                            .monospace()
+                                                            .size(12.2)
+                                                            .color(TEXT_PRIMARY),
+                                                    )
+                                                    .truncate(),
+                                                );
+
+                                                ui.add_sized(
+                                                    egui::vec2(col_method_w, 22.0),
+                                                    egui::Label::new(
+                                                        RichText::new(&item.source_label)
+                                                            .size(12.5)
+                                                            .color(TEXT_MUTED),
+                                                    )
+                                                    .truncate(),
+                                                );
+
+                                                ui.add_sized(
+                                                    egui::vec2(col_path_w, 22.0),
+                                                    egui::Label::new(
+                                                        RichText::new(&item.original_path)
+                                                            .size(12.5)
+                                                            .color(TEXT_MUTED),
+                                                    )
+                                                    .truncate(),
+                                                )
+                                                .on_hover_text(&item.original_path);
+                                            },
+                                        );
+                                    });
+                            }
                         });
                 }
 

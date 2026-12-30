@@ -150,18 +150,22 @@ pub fn configure_cjk_fonts_and_light_theme(ctx: &egui::Context, lang: UiLanguage
 
     visuals.widgets.noninteractive.bg_fill = BG_CARD;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
 
     visuals.widgets.inactive.bg_fill = Color32::WHITE;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.2_f32, Color32::from_rgb(176, 190, 208));
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.2_f32, TEXT_PRIMARY);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(7);
 
     visuals.widgets.hovered.bg_fill = ACCENT_BLUE_LIGHT;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.5_f32, ACCENT_BLUE);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.5_f32, TEXT_PRIMARY);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(7);
 
-    visuals.widgets.active.bg_fill = ACCENT_BLUE;
-    visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
+    visuals.widgets.active.bg_fill = ACCENT_BLUE_LIGHT;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, ACCENT_BLUE);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, TEXT_PRIMARY);
     visuals.widgets.active.corner_radius = CornerRadius::same(7);
 
     visuals.selection.bg_fill = ACCENT_BLUE;
