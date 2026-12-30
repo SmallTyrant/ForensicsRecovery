@@ -1,0 +1,1891 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, Frame, Id, Layout, Margin, RichText, Sense, Stroke,
+    UiBuilder,
+};
+use forensic_audit::{current_binary_sha256, GIT_COMMIT_HASH, LEGAL_DISCLAIMER, TOOL_VERSION};
+use forensic_core::RecoveryStatus;
+
+use crate::i18n::{ui_text, GuiSettings, HelpId, UiLanguage};
+use crate::theme::{
+    apply_language_fonts, configure_cjk_fonts_and_light_theme, format_human_bytes, status_badge,
+    ACCENT_BLUE, ACCENT_BLUE_HOVER, ACCENT_BLUE_LIGHT, BADGE_GREEN_BG, BADGE_GREEN_FG,
+    BADGE_RED_BG, BADGE_RED_FG, BG_CARD, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
+};
+use crate::worker::{execute_gui_job, GuiDeviceRow, GuiJobOutcome, GuiJobRequest};
+
+const FORM_LABEL_WIDTH: f32 = 165.0;
+const FORM_INPUT_WIDTH: f32 = 430.0;
+const FORM_ROW_HEIGHT: f32 = 34.0;
+const FORM_BTN_MIN_WIDTH: f32 = 136.0;
+const ACTION_BTN_SIZE: egui::Vec2 = egui::vec2(210.0, 42.0);
+const ACTION_HELP_SIZE: egui::Vec2 = egui::vec2(38.0, 42.0);
+
+/// Top-level active screen in the card-based launcher GUI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveScreen {
+    Home,
+    Recover,
+    Acquire,
+    Scan,
+    Clone,
+    Devices,
+    VerifyAudit,
+    Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArtifactFilter {
+    All,
+    IntactOnly,
+    DegradedOnly,
+    FailedOrTrimmed,
+}
+
+pub struct ForensicGuiApp {
+    screen: ActiveScreen,
+    settings: GuiSettings,
+    settings_saved_banner: bool,
+    active_help: Option<HelpId>,
+
+    binary_sha_full: String,
+    binary_sha_short: String,
+
+    // Shared Case Metadata
+    case_id: String,
+    operator: String,
+
+    // 1. Recover state
+    recover_input: String,
+    recover_mapfile: String,
+    recover_output_dir: String,
+    recover_carve: bool,
+    recover_carve_full_disk: bool,
+    recover_export_reports: bool,
+    artifact_search: String,
+    artifact_filter: ArtifactFilter,
+
+    // 2. Acquire state
+    acquire_source: String,
+    acquire_output: String,
+    acquire_split_enabled: bool,
+    acquire_split_mb: u64,
+    acquire_verify_after_write: bool,
+    acquire_write_blocker: bool,
+
+    // 3. Scan state
+    scan_input: String,
+    scan_deep: bool,
+
+    // 4. Clone state
+    clone_source: String,
+    clone_target: String,
+    clone_confirm_token: String,
+    clone_wipe_tail: bool,
+
+    // 5. Verify Audit state
+    verify_audit_jsonl: String,
+    verify_manifest_json: String,
+    verify_pubkey_hex: String,
+
+    // Cached physical devices & running background worker
+    cached_devices: Vec<GuiDeviceRow>,
+    running_job_label: Option<String>,
+    worker_rx: Option<Receiver<GuiJobOutcome>>,
+    last_outcome: Option<GuiJobOutcome>,
+    show_raw_log: bool,
+}
+
+impl ForensicGuiApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let settings = GuiSettings::load_or_default();
+        configure_cjk_fonts_and_light_theme(&cc.egui_ctx, settings.language);
+        let binary_sha_full =
+            current_binary_sha256().unwrap_or_else(|_| String::from("unknown_sha256"));
+        let binary_sha_short = binary_sha_full.chars().take(12).collect();
+
+        let case_id = settings.default_case_id.clone();
+        let operator = settings.default_operator.clone();
+        let verify_default = settings.default_verify_after_write;
+
+        Self {
+            screen: ActiveScreen::Home,
+            settings,
+            settings_saved_banner: false,
+            active_help: None,
+            binary_sha_full,
+            binary_sha_short,
+            case_id,
+            operator,
+
+            recover_input: String::new(),
+            recover_mapfile: String::new(),
+            recover_output_dir: String::new(),
+            recover_carve: true,
+            recover_carve_full_disk: false,
+            recover_export_reports: true,
+            artifact_search: String::new(),
+            artifact_filter: ArtifactFilter::All,
+
+            acquire_source: String::new(),
+            acquire_output: String::new(),
+            acquire_split_enabled: false,
+            acquire_split_mb: 2048,
+            acquire_verify_after_write: verify_default,
+            acquire_write_blocker: false,
+
+            scan_input: String::new(),
+            scan_deep: false,
+
+            clone_source: String::new(),
+            clone_target: String::new(),
+            clone_confirm_token: String::new(),
+            clone_wipe_tail: false,
+
+            verify_audit_jsonl: String::new(),
+            verify_manifest_json: String::new(),
+            verify_pubkey_hex: String::new(),
+
+            cached_devices: Vec::new(),
+            running_job_label: None,
+            worker_rx: None,
+            last_outcome: None,
+            show_raw_log: false,
+        }
+    }
+
+    const fn lang(&self) -> UiLanguage {
+        self.settings.language
+    }
+
+    fn set_language(&mut self, ctx: &egui::Context, next_lang: UiLanguage) {
+        self.settings.language = next_lang;
+        apply_language_fonts(ctx, next_lang);
+        self.settings_saved_banner = true;
+        let _ = self.settings.save_default();
+    }
+
+    fn spawn_job(&mut self, ctx: &egui::Context, label: &str, request: GuiJobRequest) {
+        if self.worker_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let repaint_ctx = ctx.clone();
+        let job_lang = self.lang();
+        self.running_job_label = Some(String::from(label));
+        self.worker_rx = Some(rx);
+
+        thread::spawn(move || {
+            let outcome = execute_gui_job(request, job_lang);
+            let _ = tx.send(outcome);
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    fn poll_worker(&mut self) {
+        let finished = match &self.worker_rx {
+            Some(rx) => rx.try_recv().ok(),
+            None => None,
+        };
+        if let Some(outcome) = finished {
+            if !outcome.devices.is_empty() {
+                self.cached_devices = outcome.devices.clone();
+            }
+            self.running_job_label = None;
+            self.worker_rx = None;
+            self.last_outcome = Some(outcome);
+        }
+    }
+
+    fn switch_screen(&mut self, next: ActiveScreen) {
+        if self.screen != next {
+            self.screen = next;
+            self.settings_saved_banner = false;
+            if next != ActiveScreen::Settings {
+                self.last_outcome = None;
+            }
+        }
+    }
+
+    fn open_folder_in_os_explorer(folder: &Path) {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = Command::new("explorer").arg(folder).spawn();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = Command::new("open").arg(folder).spawn();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = Command::new("xdg-open").arg(folder).spawn();
+        }
+    }
+
+    /// Renders a compact right-end `[ ? ]` help button with localized hover tooltip
+    /// and click-to-open rich help modal.
+    fn render_help_q_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        help_id: HelpId,
+        min_height: f32,
+    ) -> egui::Response {
+        let lang = self.lang();
+        let t = ui_text(lang);
+        let topic = help_id.topic(lang);
+
+        let q_width = if min_height >= 32.0 { 28.0 } else { 24.0 };
+        let q_btn = egui::Button::new(
+            RichText::new("?")
+                .size(12.5)
+                .strong()
+                .color(ACCENT_BLUE_HOVER),
+        )
+        .min_size(egui::vec2(q_width, min_height))
+        .fill(ACCENT_BLUE_LIGHT)
+        .stroke(Stroke::new(1.0_f32, ACCENT_BLUE))
+        .corner_radius(CornerRadius::same(6));
+
+        let resp = ui.add(q_btn).on_hover_ui(|ui| {
+            ui.set_max_width(320.0);
+            ui.label(RichText::new(topic.title).strong().color(ACCENT_BLUE_HOVER));
+            ui.label(RichText::new(topic.summary).size(12.5));
+            ui.label(
+                RichText::new(format!("💡 {}", t.help_tooltip_hint))
+                    .size(11.5)
+                    .color(TEXT_MUTED),
+            );
+        });
+
+        if resp.clicked() {
+            self.active_help = Some(help_id);
+        }
+        resp
+    }
+
+    /// Renders `[ Action Button ][ ? ]` flatly inside an existing horizontal layout
+    /// so it never creates nested horizontal strips that shift vertically.
+    fn button_with_help(&mut self, ui: &mut egui::Ui, label: &str, help_id: HelpId) -> bool {
+        let prev_spacing = ui.spacing().item_spacing.x;
+        ui.spacing_mut().item_spacing.x = 3.0;
+        let main_clicked = ui
+            .add(
+                egui::Button::new(RichText::new(label).size(13.2).color(TEXT_PRIMARY))
+                    .wrap_mode(egui::TextWrapMode::Extend)
+                    .min_size(egui::vec2(0.0, 28.0)),
+            )
+            .clicked();
+        ui.spacing_mut().item_spacing.x = prev_spacing;
+        let _ = self.render_help_q_button(ui, help_id, 28.0);
+        main_clicked
+    }
+
+    /// Renders a single exact-height (`FORM_ROW_HEIGHT`) horizontal form row so that
+    /// the left label, text input, and right-side buttons share identical top/bottom edges.
+    fn render_form_row(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), FORM_ROW_HEIGHT),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                add_contents(ui);
+            },
+        );
+        ui.add_space(4.0);
+    }
+
+    /// Renders a uniform-height left label inside `render_form_row`.
+    fn render_form_label(ui: &mut egui::Ui, text: &str, strong: bool) {
+        ui.allocate_ui_with_layout(
+            egui::vec2(FORM_LABEL_WIDTH, FORM_ROW_HEIGHT),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                let rt = if strong {
+                    RichText::new(text).size(13.8).strong().color(TEXT_PRIMARY)
+                } else {
+                    RichText::new(text).size(13.8).color(TEXT_PRIMARY)
+                };
+                ui.label(rt);
+            },
+        );
+    }
+
+    /// Renders a uniform-height single-line text input matching adjacent form buttons.
+    fn render_form_text_input(ui: &mut egui::Ui, value: &mut String, hint: &str, width: f32) {
+        ui.add_sized(
+            egui::vec2(width, FORM_ROW_HEIGHT),
+            egui::TextEdit::singleline(value)
+                .hint_text(hint)
+                .vertical_align(Align::Center)
+                .margin(Margin::symmetric(10, 7)),
+        );
+    }
+
+    /// Renders a uniform-height, non-truncating form browse/action button paired flatly with `[ ? ]`.
+    fn form_button_with_help(&mut self, ui: &mut egui::Ui, label: &str, help_id: HelpId) -> bool {
+        let prev_spacing = ui.spacing().item_spacing.x;
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let main_clicked = ui
+            .add(
+                egui::Button::new(RichText::new(label).size(13.5).color(TEXT_PRIMARY))
+                    .wrap_mode(egui::TextWrapMode::Extend)
+                    .min_size(egui::vec2(FORM_BTN_MIN_WIDTH, FORM_ROW_HEIGHT))
+                    .corner_radius(CornerRadius::same(7)),
+            )
+            .clicked();
+        ui.spacing_mut().item_spacing.x = prev_spacing;
+        let _ = self.render_help_q_button(ui, help_id, FORM_ROW_HEIGHT);
+        main_clicked
+    }
+
+    /// Renders `[ Navigation Tab ][ ? ]` flatly in the top navigation bar
+    /// without nested horizontal layouts so the top bar keeps a crisp single-row height.
+    fn nav_button_with_help(
+        &mut self,
+        ui: &mut egui::Ui,
+        label: &str,
+        selected: bool,
+        help_id: HelpId,
+    ) -> bool {
+        let prev_spacing = ui.spacing().item_spacing.x;
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let btn = egui::Button::new(RichText::new(label).size(13.0).strong().color(if selected {
+            Color32::WHITE
+        } else {
+            TEXT_PRIMARY
+        }))
+        .wrap_mode(egui::TextWrapMode::Extend)
+        .min_size(egui::vec2(0.0, 28.0))
+        .fill(if selected {
+            ACCENT_BLUE
+        } else {
+            Color32::WHITE
+        })
+        .stroke(if selected {
+            Stroke::NONE
+        } else {
+            Stroke::new(1.0_f32, BORDER_SUBTLE)
+        })
+        .corner_radius(CornerRadius::same(6));
+
+        let nav_clicked = ui.add(btn).clicked();
+        ui.spacing_mut().item_spacing.x = prev_spacing;
+        let _ = self.render_help_q_button(ui, help_id, 28.0);
+        nav_clicked
+    }
+
+    /// Renders `[ Filter Tab ][ ? ]` flatly in the recovered files filter bar.
+    fn filter_button_with_help(
+        &mut self,
+        ui: &mut egui::Ui,
+        target_filter: ArtifactFilter,
+        label: &str,
+        help_id: HelpId,
+    ) {
+        let selected = self.artifact_filter == target_filter;
+        let prev_spacing = ui.spacing().item_spacing.x;
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let btn = egui::Button::new(RichText::new(label).size(12.5).strong().color(if selected {
+            Color32::WHITE
+        } else {
+            TEXT_PRIMARY
+        }))
+        .min_size(egui::vec2(0.0, 26.0))
+        .fill(if selected {
+            ACCENT_BLUE
+        } else {
+            Color32::WHITE
+        })
+        .stroke(Stroke::new(
+            1.0_f32,
+            if selected { ACCENT_BLUE } else { BORDER_SUBTLE },
+        ))
+        .corner_radius(CornerRadius::same(6));
+
+        if ui.add(btn).clicked() {
+            self.artifact_filter = target_filter;
+        }
+        ui.spacing_mut().item_spacing.x = prev_spacing;
+        let _ = self.render_help_q_button(ui, help_id, 26.0);
+    }
+
+    /// Renders `[ ▶ Primary Execute Button ][ ? ]` where `[ ? ]` remains clickable
+    /// even while the execute button is awaiting required fields.
+    fn primary_action_with_help(
+        &mut self,
+        ui: &mut egui::Ui,
+        label: &str,
+        enabled: bool,
+        help_id: HelpId,
+    ) -> bool {
+        let t = ui_text(self.lang());
+        let busy = self.worker_rx.is_some();
+        let can_click = enabled && !busy;
+        let mut clicked = false;
+
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), ACTION_BTN_SIZE.y),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                let prev_spacing = ui.spacing().item_spacing.x;
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let btn = egui::Button::new(
+                    RichText::new(if busy { t.btn_running_busy } else { label })
+                        .size(15.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .wrap_mode(egui::TextWrapMode::Extend)
+                .min_size(ACTION_BTN_SIZE)
+                .fill(if can_click {
+                    ACCENT_BLUE
+                } else {
+                    Color32::from_rgb(148, 163, 184)
+                })
+                .corner_radius(CornerRadius::same(8));
+
+                if ui.add_enabled(can_click, btn).clicked() {
+                    clicked = true;
+                }
+                ui.spacing_mut().item_spacing.x = prev_spacing;
+
+                let q_btn = egui::Button::new(
+                    RichText::new("?")
+                        .size(15.0)
+                        .strong()
+                        .color(ACCENT_BLUE_HOVER),
+                )
+                .min_size(ACTION_HELP_SIZE)
+                .fill(ACCENT_BLUE_LIGHT)
+                .stroke(Stroke::new(1.5_f32, ACCENT_BLUE))
+                .corner_radius(CornerRadius::same(8));
+
+                let topic = help_id.topic(self.lang());
+                let q_resp = ui.add(q_btn).on_hover_ui(|ui| {
+                    ui.set_max_width(320.0);
+                    ui.label(RichText::new(topic.title).strong().color(ACCENT_BLUE_HOVER));
+                    ui.label(RichText::new(topic.summary).size(12.5));
+                    ui.label(
+                        RichText::new(format!("💡 {}", t.help_tooltip_hint))
+                            .size(11.5)
+                            .color(TEXT_MUTED),
+                    );
+                });
+                if q_resp.clicked() {
+                    self.active_help = Some(help_id);
+                }
+            },
+        );
+
+        clicked
+    }
+
+    /// Renders the popup `?` Help Modal Window when any right-end `?` button is clicked.
+    /// Deliberately omits the title-bar `X` button so it closes exclusively via `[닫기 / Close / 閉じる]`.
+    fn render_help_modal(&mut self, ctx: &egui::Context) {
+        let Some(help_id) = self.active_help else {
+            return;
+        };
+
+        let lang = self.lang();
+        let t = ui_text(lang);
+        let topic = help_id.topic(lang);
+        let mut close_clicked = false;
+
+        egui::Window::new(format!("❓ {} — {}", t.help_modal_header, topic.title))
+            .id(Id::new("contextual_help_modal_window"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .default_width(560.0)
+            .show(ctx, |ui| {
+                ui.set_min_width(560.0);
+                let full_w = ui.available_width();
+                Frame::NONE
+                    .fill(ACCENT_BLUE_LIGHT)
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(12))
+                    .stroke(Stroke::new(1.0_f32, ACCENT_BLUE))
+                    .show(ui, |ui| {
+                        ui.set_min_width((full_w - 24.0).max(200.0));
+                        ui.label(
+                            RichText::new(topic.summary)
+                                .size(13.8)
+                                .strong()
+                                .color(ACCENT_BLUE_HOVER),
+                        );
+                    });
+
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(format!("• {}", t.help_section_what))
+                        .size(13.5)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.label(
+                    RichText::new(topic.what_it_does)
+                        .size(13.0)
+                        .color(TEXT_PRIMARY),
+                );
+
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(format!("• {}", t.help_section_safety))
+                        .size(13.5)
+                        .strong()
+                        .color(BADGE_GREEN_FG),
+                );
+                ui.label(
+                    RichText::new(topic.safety_note)
+                        .size(13.0)
+                        .color(TEXT_PRIMARY),
+                );
+
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(format!("• {}", t.help_section_output))
+                        .size(13.5)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.label(
+                    RichText::new(topic.output_or_effect)
+                        .size(13.0)
+                        .color(TEXT_MUTED),
+                );
+
+                ui.add_space(12.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 34.0),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        let close_btn = egui::Button::new(
+                            RichText::new(t.help_btn_close)
+                                .size(13.5)
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .min_size(egui::vec2(96.0, 32.0))
+                        .fill(ACCENT_BLUE)
+                        .corner_radius(CornerRadius::same(7));
+
+                        if ui.add(close_btn).clicked() {
+                            close_clicked = true;
+                        }
+                    },
+                );
+            });
+
+        if close_clicked {
+            self.active_help = None;
+        }
+    }
+
+    fn render_top_bar(&mut self, ctx: &egui::Context) {
+        let t = ui_text(self.lang());
+        egui::TopBottomPanel::top("top_nav_bar")
+            .frame(
+                Frame::NONE
+                    .fill(Color32::WHITE)
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE)),
+            )
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.spacing_mut().button_padding = egui::vec2(8.0, 5.0);
+                ui.horizontal(|ui| {
+                    let brand_clicked = ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Forensic Recovery")
+                                    .size(15.5)
+                                    .strong()
+                                    .color(ACCENT_BLUE),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend)
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE),
+                        )
+                        .clicked();
+                    if brand_clicked {
+                        self.switch_screen(ActiveScreen::Home);
+                    }
+
+                    ui.label(RichText::new("|").size(15.0).color(BORDER_SUBTLE));
+
+                    // Home button (intentionally without a `[?]` button)
+                    let home_selected = self.screen == ActiveScreen::Home;
+                    let home_btn =
+                        egui::Button::new(RichText::new(t.nav_home).size(13.0).strong().color(
+                            if home_selected {
+                                Color32::WHITE
+                            } else {
+                                TEXT_PRIMARY
+                            },
+                        ))
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .min_size(egui::vec2(42.0, 28.0))
+                        .fill(if home_selected {
+                            ACCENT_BLUE
+                        } else {
+                            Color32::WHITE
+                        })
+                        .stroke(if home_selected {
+                            Stroke::NONE
+                        } else {
+                            Stroke::new(1.0_f32, BORDER_SUBTLE)
+                        })
+                        .corner_radius(CornerRadius::same(6));
+
+                    if ui.add(home_btn).clicked() {
+                        self.switch_screen(ActiveScreen::Home);
+                    }
+
+                    let nav_items = [
+                        (ActiveScreen::Recover, t.nav_recover, HelpId::NavRecover),
+                        (ActiveScreen::Acquire, t.nav_acquire, HelpId::NavAcquire),
+                        (ActiveScreen::Scan, t.nav_scan, HelpId::NavScan),
+                        (ActiveScreen::Clone, t.nav_clone, HelpId::NavClone),
+                        (ActiveScreen::Devices, t.nav_devices, HelpId::NavDevices),
+                        (
+                            ActiveScreen::VerifyAudit,
+                            t.nav_verify,
+                            HelpId::NavVerifyAudit,
+                        ),
+                    ];
+
+                    for (target, label, help_id) in nav_items {
+                        let selected = self.screen == target;
+                        if self.nav_button_with_help(ui, label, selected, help_id) {
+                            self.switch_screen(target);
+                            if target == ActiveScreen::Devices && self.cached_devices.is_empty() {
+                                self.spawn_job(ctx, t.progress_devices, GuiJobRequest::ListDevices);
+                            }
+                        }
+                    }
+
+                    // Settings button (without `[?]` help button)
+                    let settings_selected = self.screen == ActiveScreen::Settings;
+                    let settings_btn =
+                        egui::Button::new(RichText::new(t.nav_settings).size(13.0).strong().color(
+                            if settings_selected {
+                                Color32::WHITE
+                            } else {
+                                TEXT_PRIMARY
+                            },
+                        ))
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .min_size(egui::vec2(0.0, 28.0))
+                        .fill(if settings_selected {
+                            ACCENT_BLUE
+                        } else {
+                            Color32::WHITE
+                        })
+                        .stroke(if settings_selected {
+                            Stroke::NONE
+                        } else {
+                            Stroke::new(1.0_f32, BORDER_SUBTLE)
+                        })
+                        .corner_radius(CornerRadius::same(6));
+
+                    if ui.add(settings_btn).clicked() {
+                        self.switch_screen(ActiveScreen::Settings);
+                    }
+
+                    // Only render the right-aligned Read-Only badge when sufficient space remains
+                    // so it can never overlap or block clicks on the Settings button.
+                    let compact_badge = match self.lang() {
+                        UiLanguage::Korean => "Read-Only 보호",
+                        UiLanguage::English => "Read-Only",
+                        UiLanguage::Japanese => "Read-Only保護",
+                    };
+                    if ui.available_width() >= 120.0 {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            Frame::NONE
+                                .fill(BADGE_GREEN_BG)
+                                .corner_radius(CornerRadius::same(12))
+                                .inner_margin(Margin::symmetric(10, 4))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(compact_badge)
+                                            .size(11.8)
+                                            .strong()
+                                            .color(BADGE_GREEN_FG),
+                                    )
+                                    .on_hover_text(t.badge_readonly_guard);
+                                });
+                        });
+                    }
+                });
+            });
+    }
+
+    fn render_bottom_legal_bar(&self, ctx: &egui::Context) {
+        let t = ui_text(self.lang());
+        let legal_text = t.legal_translation_note.unwrap_or(LEGAL_DISCLAIMER);
+        egui::TopBottomPanel::bottom("bottom_legal_footer")
+            .frame(
+                Frame::NONE
+                    .fill(Color32::WHITE)
+                    .inner_margin(Margin::symmetric(18, 8))
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "v{TOOL_VERSION}+{GIT_COMMIT_HASH} (SHA256: {}…) [{}]",
+                            self.binary_sha_short,
+                            self.lang().native_name()
+                        ))
+                        .size(11.5)
+                        .strong()
+                        .color(TEXT_MUTED),
+                    );
+                    ui.label(RichText::new(" | ").size(11.5).color(BORDER_SUBTLE));
+                    ui.label(RichText::new(legal_text).size(11.5).color(TEXT_MUTED));
+                });
+            });
+    }
+
+    /// Clean card-based Home Launcher with 6 big clickable task cards,
+    /// each equipped with a dedicated right-end `[ ? ]` help button.
+    fn render_home_launcher(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let t = ui_text(self.lang());
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(t.home_heading)
+                .size(22.0)
+                .strong()
+                .color(TEXT_PRIMARY),
+        );
+        ui.label(
+            RichText::new(t.home_subheading)
+                .size(13.5)
+                .color(TEXT_MUTED),
+        );
+        ui.add_space(14.0);
+
+        let cards: [(ActiveScreen, &str, &str, &str, HelpId); 6] = [
+            (
+                ActiveScreen::Recover,
+                t.card_recover_title,
+                t.card_recover_badge,
+                t.card_recover_desc,
+                HelpId::NavRecover,
+            ),
+            (
+                ActiveScreen::Acquire,
+                t.card_acquire_title,
+                t.card_acquire_badge,
+                t.card_acquire_desc,
+                HelpId::NavAcquire,
+            ),
+            (
+                ActiveScreen::Scan,
+                t.card_scan_title,
+                t.card_scan_badge,
+                t.card_scan_desc,
+                HelpId::NavScan,
+            ),
+            (
+                ActiveScreen::Clone,
+                t.card_clone_title,
+                t.card_clone_badge,
+                t.card_clone_desc,
+                HelpId::NavClone,
+            ),
+            (
+                ActiveScreen::Devices,
+                t.card_devices_title,
+                t.card_devices_badge,
+                t.card_devices_desc,
+                HelpId::NavDevices,
+            ),
+            (
+                ActiveScreen::VerifyAudit,
+                t.card_verify_title,
+                t.card_verify_badge,
+                t.card_verify_desc,
+                HelpId::NavVerifyAudit,
+            ),
+        ];
+
+        let avail_w = ui.available_width();
+        let cols = if avail_w >= 840.0 { 3 } else { 2 };
+        let spacing = 14.0;
+        let card_w = ((avail_w - spacing * ((cols - 1) as f32)) / (cols as f32)).max(250.0);
+        let card_h = 180.0;
+
+        egui::Grid::new("launcher_home_cards")
+            .spacing([spacing, spacing])
+            .show(ui, |ui| {
+                for (idx, (target, title, badge, desc, help_id)) in cards.iter().enumerate() {
+                    // Allocate card click area FIRST so the inner right-end `[ ? ]` button
+                    // registered afterward receives higher pointer hit-test priority in egui.
+                    let (card_rect, card_resp) =
+                        ui.allocate_exact_size(egui::vec2(card_w, card_h), Sense::click());
+                    let card_hovered = card_resp.hovered();
+                    if card_hovered {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+
+                    let mut child_ui = ui.new_child(
+                        UiBuilder::new()
+                            .max_rect(card_rect)
+                            .layout(Layout::top_down(Align::Min)),
+                    );
+
+                    let mut help_clicked_or_hovered = false;
+                    Frame::NONE
+                        .fill(if card_hovered {
+                            ACCENT_BLUE_LIGHT
+                        } else {
+                            BG_CARD
+                        })
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::same(16))
+                        .stroke(Stroke::new(
+                            if card_hovered { 2.0_f32 } else { 1.0_f32 },
+                            if card_hovered {
+                                ACCENT_BLUE
+                            } else {
+                                BORDER_SUBTLE
+                            },
+                        ))
+                        .show(&mut child_ui, |ui| {
+                            ui.set_min_size(egui::vec2(card_w - 32.0, card_h - 32.0));
+                            ui.set_max_size(egui::vec2(card_w - 32.0, card_h - 32.0));
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    Frame::NONE
+                                        .fill(Color32::from_rgb(226, 232, 240))
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(Margin::symmetric(8, 3))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(*badge)
+                                                    .size(11.5)
+                                                    .strong()
+                                                    .color(ACCENT_BLUE),
+                                            );
+                                        });
+
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let q_resp = self.render_help_q_button(ui, *help_id, 24.0);
+                                        if q_resp.clicked() || q_resp.hovered() {
+                                            help_clicked_or_hovered = true;
+                                        }
+                                    });
+                                });
+
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(*title)
+                                        .size(16.0)
+                                        .strong()
+                                        .color(TEXT_PRIMARY),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(*desc).size(12.6).color(TEXT_MUTED));
+                            });
+                        });
+
+                    if card_resp.clicked() && !help_clicked_or_hovered {
+                        self.switch_screen(*target);
+                        if *target == ActiveScreen::Devices {
+                            self.spawn_job(ctx, t.progress_devices, GuiJobRequest::ListDevices);
+                        }
+                    }
+
+                    if (idx + 1).is_multiple_of(cols) {
+                        ui.end_row();
+                    }
+                }
+            });
+    }
+
+    fn render_case_meta_collapsible(&mut self, ui: &mut egui::Ui) {
+        let t = ui_text(self.lang());
+        ui.collapsing(t.case_meta_header, |ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), 30.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.label(t.label_case_id);
+                    ui.add_sized(
+                        egui::vec2(180.0, 30.0),
+                        egui::TextEdit::singleline(&mut self.case_id)
+                            .vertical_align(Align::Center)
+                            .margin(Margin::symmetric(8, 5)),
+                    );
+                    ui.add_space(12.0);
+                    ui.label(t.label_operator);
+                    ui.add_sized(
+                        egui::vec2(160.0, 30.0),
+                        egui::TextEdit::singleline(&mut self.operator)
+                            .vertical_align(Align::Center)
+                            .margin(Margin::symmetric(8, 5)),
+                    );
+                },
+            );
+        });
+    }
+
+    fn render_recover_screen(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let t = ui_text(self.lang());
+        Frame::NONE
+            .fill(BG_CARD)
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(20))
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .show(ui, |ui| {
+                ui.label(RichText::new(t.recover_title).size(19.0).strong());
+                ui.label(RichText::new(t.recover_desc).color(TEXT_MUTED));
+                ui.add_space(10.0);
+
+                Self::render_form_row(ui, |ui| {
+                    Self::render_form_label(ui, t.recover_lbl_input, true);
+                    Self::render_form_text_input(
+                        ui,
+                        &mut self.recover_input,
+                        t.recover_hint_input,
+                        FORM_INPUT_WIDTH,
+                    );
+                    if self.form_button_with_help(ui, t.btn_browse_file, HelpId::PickRecoverInput) {
+                        if let Some(p) = rfd::FileDialog::new().pick_file() {
+                            self.recover_input = p.display().to_string();
+                            let mut auto_mf = p.as_os_str().to_os_string();
+                            auto_mf.push(".mapfile.json");
+                            let auto_mf_path = PathBuf::from(auto_mf);
+                            if auto_mf_path.exists() && self.recover_mapfile.is_empty() {
+                                self.recover_mapfile = auto_mf_path.display().to_string();
+                            }
+                        }
+                    }
+                });
+
+                Self::render_form_row(ui, |ui| {
+                    Self::render_form_label(ui, t.recover_lbl_outdir, true);
+                    Self::render_form_text_input(
+                        ui,
+                        &mut self.recover_output_dir,
+                        t.recover_hint_outdir,
+                        FORM_INPUT_WIDTH,
+                    );
+                    if self.form_button_with_help(
+                        ui,
+                        t.btn_browse_folder,
+                        HelpId::PickRecoverOutputDir,
+                    ) {
+                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                            self.recover_output_dir = dir.display().to_string();
+                        }
+                    }
+                });
+
+                Self::render_form_row(ui, |ui| {
+                    Self::render_form_label(ui, t.recover_lbl_mapfile, false);
+                    Self::render_form_text_input(
+                        ui,
+                        &mut self.recover_mapfile,
+                        t.recover_hint_mapfile,
+                        FORM_INPUT_WIDTH,
+                    );
+                    if self.form_button_with_help(
+                        ui,
+                        t.btn_browse_mapfile,
+                        HelpId::PickRecoverMapfile,
+                    ) {
+                        if let Some(mf) = rfd::FileDialog::new()
+                            .add_filter("Mapfile JSON", &["json"])
+                            .pick_file()
+                        {
+                            self.recover_mapfile = mf.display().to_string();
+                        }
+                    }
+                });
+
+                ui.add_space(6.0);
+                ui.checkbox(&mut self.recover_carve, t.recover_chk_carve);
+                if self.recover_carve {
+                    ui.indent("carve_scope_indent", |ui| {
+                        ui.checkbox(&mut self.recover_carve_full_disk, t.recover_chk_carve_full);
+                    });
+                }
+                ui.checkbox(&mut self.recover_export_reports, t.recover_chk_reports);
+
+                self.render_case_meta_collapsible(ui);
+                ui.add_space(8.0);
+
+                let ready = !self.recover_input.trim().is_empty()
+                    && !self.recover_output_dir.trim().is_empty();
+                if self.primary_action_with_help(ui, t.btn_run_recover, ready, HelpId::RunRecover) {
+                    let mf = if self.recover_mapfile.trim().is_empty() {
+                        None
+                    } else {
+                        Some(PathBuf::from(self.recover_mapfile.trim()))
+                    };
+                    self.spawn_job(
+                        ctx,
+                        t.progress_recover,
+                        GuiJobRequest::Recover {
+                            input: PathBuf::from(self.recover_input.trim()),
+                            mapfile: mf,
+                            output_dir: PathBuf::from(self.recover_output_dir.trim()),
+                            carve: self.recover_carve,
+                            carve_full_disk: self.recover_carve_full_disk,
+                            export_reports: self.recover_export_reports,
+                            case_id: self.case_id.clone(),
+                            operator: self.operator.clone(),
+                        },
+                    );
+                }
+            });
+    }
+
+    fn render_acquire_screen(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let t = ui_text(self.lang());
+        Frame::NONE
+            .fill(BG_CARD)
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(20))
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .show(ui, |ui| {
+                ui.label(RichText::new(t.acquire_title).size(19.0).strong());
+                ui.label(RichText::new(t.acquire_desc).color(TEXT_MUTED));
+                ui.add_space(10.0);
+
+                Self::render_form_row(ui, |ui| {
+                    Self::render_form_label(ui, t.acquire_lbl_source, true);
+                    Self::render_form_text_input(
+                        ui,
+                        &mut self.acquire_source,
+                        t.acquire_hint_source,
+                        FORM_INPUT_WIDTH,
+                    );
+                    if self.form_button_with_help(
+                        ui,
+                        t.btn_browse_file,
+                        HelpId::PickAcquireSourceFile,
+                    ) {
+                        if let Some(p) = rfd::FileDialog::new().pick_file() {
+                            self.acquire_source = p.display().to_string();
+                        }
+                    }
+                    if self.form_button_with_help(
+                        ui,
+                        t.btn_find_physical_disk,
+                        HelpId::FindPhysicalDisk,
+                    ) {
+                        self.switch_screen(ActiveScreen::Devices);
+                        self.spawn_job(ctx, t.progress_devices, GuiJobRequest::ListDevices);
+                    }
+                });
+
+                Self::render_form_row(ui, |ui| {
+                    Self::render_form_label(ui, t.acquire_lbl_output, true);
+                    Self::render_form_text_input(
+                        ui,
+                        &mut self.acquire_output,
+                        t.acquire_hint_output,
+                        FORM_INPUT_WIDTH,
+                    );
+                    if self.form_button_with_help(
+                        ui,
+                        t.btn_pick_save_path,
+                        HelpId::PickAcquireOutputFile,
+                    ) {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .set_file_name("evidence.dd")
+                            .save_file()
+                        {
+                            self.acquire_output = p.display().to_string();
+                        }
+                    }
+                });
+
+                ui.add_space(6.0);
+                ui.checkbox(&mut self.acquire_verify_after_write, t.acquire_chk_verify);
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.acquire_split_enabled, t.acquire_chk_split);
+                    ui.add_enabled(
+                        self.acquire_split_enabled,
+                        egui::DragValue::new(&mut self.acquire_split_mb)
+                            .range(1..=65_536)
+                            .suffix(" MB"),
+                    );
+                });
+                ui.checkbox(&mut self.acquire_write_blocker, t.acquire_chk_write_blocker);
+
+                self.render_case_meta_collapsible(ui);
+                ui.add_space(8.0);
+
+                let ready = !self.acquire_source.trim().is_empty()
+                    && !self.acquire_output.trim().is_empty();
+                if self.primary_action_with_help(ui, t.btn_run_acquire, ready, HelpId::RunAcquire) {
+                    self.spawn_job(
+                        ctx,
+                        t.progress_acquire,
+                        GuiJobRequest::Acquire {
+                            source: PathBuf::from(self.acquire_source.trim()),
+                            output: PathBuf::from(self.acquire_output.trim()),
+                            split_mb: if self.acquire_split_enabled {
+                                Some(self.acquire_split_mb)
+                            } else {
+                                None
+                            },
+                            verify_after_write: self.acquire_verify_after_write,
+                            write_blocker_used: self.acquire_write_blocker,
+                            case_id: self.case_id.clone(),
+                            operator: self.operator.clone(),
+                        },
+                    );
+                }
+            });
+    }
+
+    fn render_scan_screen(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let t = ui_text(self.lang());
+        Frame::NONE
+            .fill(BG_CARD)
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(20))
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .show(ui, |ui| {
+                ui.label(RichText::new(t.scan_title).size(19.0).strong());
+                ui.label(RichText::new(t.scan_desc).color(TEXT_MUTED));
+                ui.add_space(10.0);
+
+                Self::render_form_row(ui, |ui| {
+                    Self::render_form_label(ui, t.scan_lbl_input, true);
+                    Self::render_form_text_input(
+                        ui,
+                        &mut self.scan_input,
+                        t.recover_hint_input,
+                        FORM_INPUT_WIDTH,
+                    );
+                    if self.form_button_with_help(ui, t.btn_browse_file, HelpId::PickScanInput) {
+                        if let Some(p) = rfd::FileDialog::new().pick_file() {
+                            self.scan_input = p.display().to_string();
+                        }
+                    }
+                });
+
+                ui.add_space(6.0);
+                ui.checkbox(&mut self.scan_deep, t.scan_chk_deep);
+                ui.add_space(8.0);
+
+                let ready = !self.scan_input.trim().is_empty();
+                if self.primary_action_with_help(ui, t.btn_run_scan, ready, HelpId::RunScan) {
+                    self.spawn_job(
+                        ctx,
+                        t.progress_scan,
+                        GuiJobRequest::Scan {
+                            input: PathBuf::from(self.scan_input.trim()),
+                            deep_sector_scan: self.scan_deep,
+                        },
+                    );
+                }
+            });
+    }
+
+    fn render_clone_screen(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let t = ui_text(self.lang());
+        Frame::NONE
+            .fill(BG_CARD)
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(20))
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .show(ui, |ui| {
+                ui.label(RichText::new(t.clone_title).size(19.0).strong());
+                ui.label(RichText::new(t.clone_desc).color(TEXT_MUTED));
+                ui.add_space(10.0);
+
+                Self::render_form_row(ui, |ui| {
+                    Self::render_form_label(ui, t.clone_lbl_source, true);
+                    Self::render_form_text_input(
+                        ui,
+                        &mut self.clone_source,
+                        t.acquire_hint_source,
+                        FORM_INPUT_WIDTH,
+                    );
+                    if self.form_button_with_help(ui, t.btn_pick_source, HelpId::PickCloneSource) {
+                        if let Some(p) = rfd::FileDialog::new().pick_file() {
+                            self.clone_source = p.display().to_string();
+                        }
+                    }
+                });
+
+                Self::render_form_row(ui, |ui| {
+                    Self::render_form_label(ui, t.clone_lbl_target, true);
+                    Self::render_form_text_input(
+                        ui,
+                        &mut self.clone_target,
+                        t.acquire_hint_output,
+                        FORM_INPUT_WIDTH,
+                    );
+                    if self.form_button_with_help(ui, t.btn_pick_target, HelpId::PickCloneTarget) {
+                        if let Some(p) = rfd::FileDialog::new().pick_file() {
+                            self.clone_target = p.display().to_string();
+                        }
+                    }
+                });
+
+                Self::render_form_row(ui, |ui| {
+                    Self::render_form_label(ui, t.clone_lbl_token, true);
+                    Self::render_form_text_input(
+                        ui,
+                        &mut self.clone_confirm_token,
+                        t.clone_hint_token,
+                        FORM_INPUT_WIDTH,
+                    );
+                    if self.form_button_with_help(ui, t.btn_lookup_token, HelpId::LookupDeviceToken)
+                    {
+                        self.switch_screen(ActiveScreen::Devices);
+                        self.spawn_job(ctx, t.progress_devices, GuiJobRequest::ListDevices);
+                    }
+                });
+
+                ui.add_space(6.0);
+                ui.checkbox(&mut self.clone_wipe_tail, t.clone_chk_wipe_tail);
+                self.render_case_meta_collapsible(ui);
+                ui.add_space(8.0);
+
+                let ready = !self.clone_source.trim().is_empty()
+                    && !self.clone_target.trim().is_empty()
+                    && self.clone_confirm_token.trim().len() == 8;
+                if self.primary_action_with_help(ui, t.btn_run_clone, ready, HelpId::RunClone) {
+                    self.spawn_job(
+                        ctx,
+                        t.progress_clone,
+                        GuiJobRequest::Clone {
+                            source: PathBuf::from(self.clone_source.trim()),
+                            target: PathBuf::from(self.clone_target.trim()),
+                            confirm_token: self.clone_confirm_token.trim().to_string(),
+                            wipe_tail: self.clone_wipe_tail,
+                            case_id: self.case_id.clone(),
+                            operator: self.operator.clone(),
+                        },
+                    );
+                }
+            });
+    }
+
+    fn render_devices_screen(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let t = ui_text(self.lang());
+        Frame::NONE
+            .fill(BG_CARD)
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(20))
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .show(ui, |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 30.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.label(RichText::new(t.devices_title).size(19.0).strong());
+                        ui.add_space(12.0);
+                        if self.button_with_help(ui, t.btn_refresh, HelpId::RefreshDevices) {
+                            self.spawn_job(ctx, t.progress_devices, GuiJobRequest::ListDevices);
+                        }
+                    },
+                );
+                ui.label(RichText::new(t.devices_desc).color(TEXT_MUTED));
+                ui.add_space(12.0);
+
+                if self.cached_devices.is_empty() {
+                    ui.label(t.devices_empty_msg);
+                } else {
+                    let rows = self.cached_devices.clone();
+                    egui::Grid::new("devices_table_grid")
+                        .striped(true)
+                        .min_row_height(30.0)
+                        .spacing([12.0, 8.0])
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(t.col_dev_path).strong());
+                            ui.label(RichText::new(t.col_dev_model).strong());
+                            ui.label(RichText::new(t.col_dev_size).strong());
+                            ui.label(RichText::new(t.col_dev_serial).strong());
+                            ui.label(RichText::new(t.col_dev_token).strong());
+                            ui.label(RichText::new(t.col_dev_actions).strong());
+                            ui.end_row();
+
+                            for row in rows {
+                                ui.monospace(&row.info.device_path);
+                                ui.label(&row.info.model);
+                                ui.label(format_human_bytes(row.info.size_bytes));
+                                ui.label(row.info.serial.as_deref().unwrap_or(t.serial_none));
+                                ui.monospace(&row.confirm_token);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(ui.available_width(), 28.0),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        if self.button_with_help(
+                                            ui,
+                                            t.btn_select_for_acquire,
+                                            HelpId::SelectAsAcquireSource,
+                                        ) {
+                                            self.acquire_source = row.info.device_path.clone();
+                                            self.switch_screen(ActiveScreen::Acquire);
+                                        }
+                                        ui.add_space(6.0);
+                                        if self.button_with_help(
+                                            ui,
+                                            t.btn_copy_token,
+                                            HelpId::CopyConfirmToken,
+                                        ) {
+                                            ui.ctx().copy_text(row.confirm_token.clone());
+                                        }
+                                    },
+                                );
+                                ui.end_row();
+                            }
+                        });
+                }
+            });
+    }
+
+    fn render_verify_audit_screen(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let t = ui_text(self.lang());
+        Frame::NONE
+            .fill(BG_CARD)
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(20))
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .show(ui, |ui| {
+                ui.label(RichText::new(t.verify_title).size(19.0).strong());
+                ui.label(RichText::new(t.verify_desc).color(TEXT_MUTED));
+                ui.add_space(10.0);
+
+                Self::render_form_row(ui, |ui| {
+                    Self::render_form_label(ui, t.verify_lbl_audit, true);
+                    Self::render_form_text_input(
+                        ui,
+                        &mut self.verify_audit_jsonl,
+                        t.verify_hint_audit,
+                        FORM_INPUT_WIDTH,
+                    );
+                    if self.form_button_with_help(ui, t.btn_pick_audit, HelpId::PickAuditLog) {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("Audit JSONL", &["jsonl"])
+                            .pick_file()
+                        {
+                            self.verify_audit_jsonl = p.display().to_string();
+                        }
+                    }
+                });
+
+                Self::render_form_row(ui, |ui| {
+                    Self::render_form_label(ui, t.verify_lbl_manifest, true);
+                    Self::render_form_text_input(
+                        ui,
+                        &mut self.verify_manifest_json,
+                        t.verify_hint_manifest,
+                        FORM_INPUT_WIDTH,
+                    );
+                    if self.form_button_with_help(ui, t.btn_pick_manifest, HelpId::PickManifestJson)
+                    {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("Manifest JSON", &["json"])
+                            .pick_file()
+                        {
+                            self.verify_manifest_json = p.display().to_string();
+                        }
+                    }
+                });
+
+                Self::render_form_row(ui, |ui| {
+                    Self::render_form_label(ui, t.verify_lbl_pubkey, false);
+                    Self::render_form_text_input(
+                        ui,
+                        &mut self.verify_pubkey_hex,
+                        t.verify_hint_pubkey,
+                        FORM_INPUT_WIDTH,
+                    );
+                });
+
+                ui.add_space(8.0);
+                let ready = !self.verify_audit_jsonl.trim().is_empty()
+                    && !self.verify_manifest_json.trim().is_empty();
+                if self.primary_action_with_help(
+                    ui,
+                    t.btn_run_verify,
+                    ready,
+                    HelpId::RunVerifyAudit,
+                ) {
+                    self.spawn_job(
+                        ctx,
+                        t.progress_verify,
+                        GuiJobRequest::VerifyAudit {
+                            audit_log: PathBuf::from(self.verify_audit_jsonl.trim()),
+                            manifest: PathBuf::from(self.verify_manifest_json.trim()),
+                            pubkey: Some(self.verify_pubkey_hex.clone()),
+                        },
+                    );
+                }
+            });
+    }
+
+    fn render_settings_screen(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let t = ui_text(self.lang());
+        Frame::NONE
+            .fill(BG_CARD)
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(20))
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .show(ui, |ui| {
+                ui.label(RichText::new(t.settings_title).size(19.0).strong());
+                ui.label(RichText::new(t.settings_desc).color(TEXT_MUTED));
+                ui.add_space(12.0);
+
+                // 1. Language switcher (한국어 / English / 日本語) without [ ? ] help buttons
+                ui.label(
+                    RichText::new(t.settings_lang_section)
+                        .size(15.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.label(
+                    RichText::new(t.settings_lang_hint)
+                        .size(12.8)
+                        .color(TEXT_MUTED),
+                );
+                ui.add_space(6.0);
+
+                let lang_options = [
+                    (UiLanguage::Korean, "한국어 (Korean)"),
+                    (UiLanguage::English, "English (영어)"),
+                    (UiLanguage::Japanese, "日本語 (Japanese)"),
+                ];
+
+                ui.horizontal(|ui| {
+                    for (lang_opt, label) in lang_options {
+                        let active = self.lang() == lang_opt;
+                        let btn = egui::Button::new(
+                            RichText::new(if active {
+                                format!("● {label}")
+                            } else {
+                                String::from(label)
+                            })
+                            .size(14.0)
+                            .strong()
+                            .color(if active {
+                                Color32::WHITE
+                            } else {
+                                TEXT_PRIMARY
+                            }),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .min_size(egui::vec2(170.0, 36.0))
+                        .fill(if active { ACCENT_BLUE } else { Color32::WHITE })
+                        .stroke(Stroke::new(
+                            1.5_f32,
+                            if active { ACCENT_BLUE } else { BORDER_SUBTLE },
+                        ))
+                        .corner_radius(CornerRadius::same(8));
+
+                        if ui.add(btn).clicked() {
+                            self.set_language(ctx, lang_opt);
+                        }
+                        ui.add_space(6.0);
+                    }
+                });
+
+                ui.add_space(16.0);
+                ui.separator();
+                ui.add_space(10.0);
+
+                // Re-fetch localized strings in case user just clicked a language button above
+                let t = ui_text(self.lang());
+
+                // 2. Default Case & Operator Metadata
+                ui.label(
+                    RichText::new(t.settings_defaults_section)
+                        .size(15.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.add_space(6.0);
+
+                Self::render_form_row(ui, |ui| {
+                    Self::render_form_label(ui, t.label_case_id, false);
+                    Self::render_form_text_input(ui, &mut self.settings.default_case_id, "", 260.0);
+                });
+
+                Self::render_form_row(ui, |ui| {
+                    Self::render_form_label(ui, t.label_operator, false);
+                    Self::render_form_text_input(
+                        ui,
+                        &mut self.settings.default_operator,
+                        "",
+                        260.0,
+                    );
+                });
+
+                ui.add_space(6.0);
+                ui.checkbox(
+                    &mut self.settings.default_verify_after_write,
+                    t.settings_chk_default_verify,
+                );
+                ui.add_space(10.0);
+
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), ACTION_BTN_SIZE.y),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        let save_btn = egui::Button::new(
+                            RichText::new(t.btn_save_settings)
+                                .size(15.0)
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .min_size(ACTION_BTN_SIZE)
+                        .fill(ACCENT_BLUE)
+                        .corner_radius(CornerRadius::same(8));
+
+                        if ui.add(save_btn).clicked() {
+                            self.case_id = self.settings.default_case_id.clone();
+                            self.operator = self.settings.default_operator.clone();
+                            self.acquire_verify_after_write =
+                                self.settings.default_verify_after_write;
+                            self.settings_saved_banner = true;
+                            let _ = self.settings.save_default();
+                        }
+
+                        ui.add_space(10.0);
+                        let reset_btn = egui::Button::new(
+                            RichText::new(t.btn_reset_settings)
+                                .size(15.0)
+                                .strong()
+                                .color(TEXT_PRIMARY),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .min_size(ACTION_BTN_SIZE)
+                        .fill(Color32::WHITE)
+                        .stroke(Stroke::new(1.5_f32, BORDER_SUBTLE))
+                        .corner_radius(CornerRadius::same(8));
+
+                        if ui.add(reset_btn).clicked() {
+                            let defaults = GuiSettings::default();
+                            self.settings = defaults;
+                            apply_language_fonts(ctx, self.settings.language);
+                            self.case_id = self.settings.default_case_id.clone();
+                            self.operator = self.settings.default_operator.clone();
+                            self.acquire_verify_after_write =
+                                self.settings.default_verify_after_write;
+                            self.settings_saved_banner = true;
+                            let _ = self.settings.save_default();
+                        }
+                    },
+                );
+
+                if self.settings_saved_banner {
+                    let t_now = ui_text(self.lang());
+                    ui.add_space(10.0);
+                    Frame::NONE
+                        .fill(BADGE_GREEN_BG)
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(34, 197, 94)))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(t_now.settings_saved_toast)
+                                    .strong()
+                                    .color(BADGE_GREEN_FG),
+                            );
+                        });
+                }
+
+                ui.add_space(16.0);
+                ui.separator();
+                ui.add_space(10.0);
+
+                // 3. Tool Provenance & Legal Scope Notice
+                let t = ui_text(self.lang());
+                ui.label(
+                    RichText::new(t.settings_env_section)
+                        .size(15.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.add_space(4.0);
+                ui.monospace(format!("Tool Version : v{TOOL_VERSION}+{GIT_COMMIT_HASH}"));
+                ui.monospace(format!("Binary SHA256: {}", self.binary_sha_full));
+                if let Some(cfg_path) = GuiSettings::default_config_path() {
+                    ui.monospace(format!("Config Path  : {}", cfg_path.display()));
+                }
+                ui.add_space(6.0);
+                let legal_text = t.legal_translation_note.unwrap_or(LEGAL_DISCLAIMER);
+                ui.label(RichText::new(legal_text).size(12.2).color(TEXT_MUTED));
+            });
+    }
+
+    fn render_running_or_outcome_panel(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang();
+        let t = ui_text(lang);
+
+        if let Some(ref job_label) = self.running_job_label {
+            ui.add_space(12.0);
+            Frame::NONE
+                .fill(ACCENT_BLUE_LIGHT)
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::same(16))
+                .stroke(Stroke::new(1.5_f32, ACCENT_BLUE))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            RichText::new(job_label)
+                                .size(14.5)
+                                .strong()
+                                .color(ACCENT_BLUE),
+                        );
+                    });
+                });
+            return;
+        }
+
+        if self.last_outcome.is_none() {
+            return;
+        }
+
+        // Extract lightweight fields so `self.button_with_help(...)` can mutably borrow `self`.
+        let (
+            outcome_success,
+            outcome_title,
+            outcome_headline,
+            openable_folder,
+            artifacts,
+            detail_log,
+        ) = match &self.last_outcome {
+            Some(o) => (
+                o.success,
+                o.title.clone(),
+                o.headline.clone(),
+                o.openable_folder.clone(),
+                o.recovered_artifacts.clone(),
+                o.detail_log.clone(),
+            ),
+            None => return,
+        };
+
+        ui.add_space(14.0);
+        let (bg, fg, border) = if outcome_success {
+            (
+                BADGE_GREEN_BG,
+                BADGE_GREEN_FG,
+                Color32::from_rgb(34, 197, 94),
+            )
+        } else {
+            (BADGE_RED_BG, BADGE_RED_FG, Color32::from_rgb(239, 68, 68))
+        };
+
+        Frame::NONE
+            .fill(bg)
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::same(16))
+            .stroke(Stroke::new(1.5_f32, border))
+            .show(ui, |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 30.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.label(
+                            RichText::new(format!("[{outcome_title}] {outcome_headline}"))
+                                .size(14.5)
+                                .strong()
+                                .color(fg),
+                        );
+                        if let Some(ref folder) = openable_folder {
+                            ui.add_space(12.0);
+                            if self.button_with_help(
+                                ui,
+                                t.btn_open_folder,
+                                HelpId::OpenOutputFolder,
+                            ) {
+                                Self::open_folder_in_os_explorer(folder);
+                            }
+                        }
+                    },
+                );
+            });
+
+        // Interactive Recovered Files Explorer Table
+        if !artifacts.is_empty() {
+            ui.add_space(12.0);
+            Frame::NONE
+                .fill(BG_CARD)
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(16))
+                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(t.recovered_list_title).size(16.0).strong());
+                        ui.add_space(8.0);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.artifact_search)
+                                .hint_text(t.search_hint)
+                                .desired_width(210.0),
+                        );
+                        self.filter_button_with_help(
+                            ui,
+                            ArtifactFilter::All,
+                            t.filter_all,
+                            HelpId::FilterAll,
+                        );
+                        self.filter_button_with_help(
+                            ui,
+                            ArtifactFilter::IntactOnly,
+                            t.filter_intact,
+                            HelpId::FilterIntact,
+                        );
+                        self.filter_button_with_help(
+                            ui,
+                            ArtifactFilter::DegradedOnly,
+                            t.filter_degraded,
+                            HelpId::FilterDegraded,
+                        );
+                        self.filter_button_with_help(
+                            ui,
+                            ArtifactFilter::FailedOrTrimmed,
+                            t.filter_failed,
+                            HelpId::FilterFailedOrTrimmed,
+                        );
+                    });
+                    ui.add_space(8.0);
+
+                    let q = self.artifact_search.trim().to_lowercase();
+                    egui::ScrollArea::vertical()
+                        .id_salt("recovered_artifacts_scroll")
+                        .max_height(260.0)
+                        .show(ui, |ui| {
+                            egui::Grid::new("recovered_artifacts_grid")
+                                .striped(true)
+                                .spacing([12.0, 8.0])
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new("ID").strong());
+                                    ui.label(RichText::new(t.col_art_status).strong());
+                                    ui.label(RichText::new(t.col_art_rate).strong());
+                                    ui.label(RichText::new(t.col_art_name).strong());
+                                    ui.label(RichText::new(t.col_art_method).strong());
+                                    ui.label(RichText::new(t.col_art_size).strong());
+                                    ui.label(RichText::new(t.col_art_path).strong());
+                                    ui.end_row();
+
+                                    for rec in &artifacts {
+                                        let pass_filter = match self.artifact_filter {
+                                            ArtifactFilter::All => true,
+                                            ArtifactFilter::IntactOnly => matches!(
+                                                rec.status,
+                                                RecoveryStatus::VerifiedFull
+                                                    | RecoveryStatus::CompleteUnverified
+                                            ),
+                                            ArtifactFilter::DegradedOnly => matches!(
+                                                rec.status,
+                                                RecoveryStatus::PartialBadSector { .. }
+                                                    | RecoveryStatus::PartialTruncated { .. }
+                                                    | RecoveryStatus::RecoveredCarvedConflict { .. }
+                                            ),
+                                            ArtifactFilter::FailedOrTrimmed => matches!(
+                                                rec.status,
+                                                RecoveryStatus::Failed { .. }
+                                                    | RecoveryStatus::ZeroedOrTrimmed
+                                            ),
+                                        };
+                                        if !pass_filter {
+                                            continue;
+                                        }
+                                        if !q.is_empty()
+                                            && !rec.file_name.to_lowercase().contains(&q)
+                                            && !rec.original_path.to_lowercase().contains(&q)
+                                        {
+                                            continue;
+                                        }
+
+                                        let (badge_txt, b_bg, b_fg) =
+                                            status_badge(&rec.status, lang);
+                                        ui.monospace(&rec.artifact_id);
+                                        Frame::NONE
+                                            .fill(b_bg)
+                                            .corner_radius(CornerRadius::same(6))
+                                            .inner_margin(Margin::symmetric(8, 2))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(badge_txt)
+                                                        .size(12.0)
+                                                        .strong()
+                                                        .color(b_fg),
+                                                );
+                                            });
+                                        ui.label(&rec.coverage_percent);
+                                        ui.label(RichText::new(&rec.file_name).strong());
+                                        ui.label(&rec.discovery_method);
+                                        ui.label(format_human_bytes(rec.recovered_bytes));
+                                        ui.label(&rec.original_path);
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                });
+        }
+
+        if !detail_log.is_empty() {
+            ui.add_space(8.0);
+            ui.checkbox(&mut self.show_raw_log, t.chk_show_raw_log);
+            if self.show_raw_log {
+                Frame::NONE
+                    .fill(Color32::WHITE)
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(12))
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("raw_detail_log_scroll")
+                            .max_height(200.0)
+                            .show(ui, |ui| {
+                                ui.monospace(&detail_log);
+                            });
+                    });
+            }
+        }
+    }
+}
+
+impl eframe::App for ForensicGuiApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_worker();
+        self.render_top_bar(ctx);
+        self.render_bottom_legal_bar(ctx);
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("main_central_scroll")
+                .show(ui, |ui| {
+                    match self.screen {
+                        ActiveScreen::Home => self.render_home_launcher(ctx, ui),
+                        ActiveScreen::Recover => self.render_recover_screen(ctx, ui),
+                        ActiveScreen::Acquire => self.render_acquire_screen(ctx, ui),
+                        ActiveScreen::Scan => self.render_scan_screen(ctx, ui),
+                        ActiveScreen::Clone => self.render_clone_screen(ctx, ui),
+                        ActiveScreen::Devices => self.render_devices_screen(ctx, ui),
+                        ActiveScreen::VerifyAudit => self.render_verify_audit_screen(ctx, ui),
+                        ActiveScreen::Settings => self.render_settings_screen(ctx, ui),
+                    }
+
+                    if self.screen != ActiveScreen::Home && self.screen != ActiveScreen::Settings {
+                        self.render_running_or_outcome_panel(ui);
+                    }
+                });
+        });
+
+        self.render_help_modal(ctx);
+    }
+}

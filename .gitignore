@@ -1,0 +1,27 @@
+# Rust build outputs & debug symbols
+/target/
+**/*.rs.bk
+*.pdb
+
+# IDE / Editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Internal AI workflow notes
+agent.md
+
+# Local forensic test artifacts / case outputs
+*.dd
+*.img
+*.raw
+*.mapfile.json
+*.audit.jsonl
+*.manifest.json
+*.sqlite

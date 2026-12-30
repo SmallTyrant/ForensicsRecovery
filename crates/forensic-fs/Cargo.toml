@@ -1,0 +1,28 @@
+[package]
+name = "forensic-fs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# Optional FFI extension slot for Expert Witness Format (.E01 / libewf, LGPLv3+).
+# Disabled by default to preserve a 100% pure-Rust, MIT/Apache-2.0 standalone build.
+ewf = []
+# Optional FFI extension slot for The Sleuth Kit (libtsk, IPL-1.0 / CPL-1.0).
+# Disabled by default to preserve a 100% pure-Rust, MIT/Apache-2.0 standalone build.
+tsk = []
+
+[dependencies]
+forensic-core = { path = "../forensic-core" }
+forensic-io = { path = "../forensic-io" }
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

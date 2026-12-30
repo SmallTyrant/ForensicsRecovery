@@ -1,0 +1,517 @@
+use std::fs;
+use std::path::PathBuf;
+
+use forensic_cli::{execute_cli, Cli, CliCarveScope, Commands};
+use forensic_core::ArtifactRecord;
+use forensic_io::{compute_target_fingerprint_token, enumerate_raw_disks, RawDiskInfo};
+
+use crate::i18n::UiLanguage;
+
+/// Discovered physical device row displayed in the GUI device selector & list view.
+#[derive(Debug, Clone)]
+pub struct GuiDeviceRow {
+    pub info: RawDiskInfo,
+    pub confirm_token: String,
+}
+
+/// Background job request dispatched when the user clicks an execute button in the GUI.
+#[derive(Debug, Clone)]
+pub enum GuiJobRequest {
+    ListDevices,
+    Acquire {
+        source: PathBuf,
+        output: PathBuf,
+        split_mb: Option<u64>,
+        verify_after_write: bool,
+        write_blocker_used: bool,
+        case_id: String,
+        operator: String,
+    },
+    Scan {
+        input: PathBuf,
+        deep_sector_scan: bool,
+    },
+    Recover {
+        input: PathBuf,
+        mapfile: Option<PathBuf>,
+        output_dir: PathBuf,
+        carve: bool,
+        carve_full_disk: bool,
+        export_reports: bool,
+        case_id: String,
+        operator: String,
+    },
+    Clone {
+        source: PathBuf,
+        target: PathBuf,
+        confirm_token: String,
+        wipe_tail: bool,
+        case_id: String,
+        operator: String,
+    },
+    VerifyAudit {
+        audit_log: PathBuf,
+        manifest: PathBuf,
+        pubkey: Option<String>,
+    },
+}
+
+/// Structured result returned from the background worker thread back to the UI.
+#[derive(Debug)]
+pub struct GuiJobOutcome {
+    pub title: String,
+    pub success: bool,
+    pub headline: String,
+    pub detail_log: String,
+    pub openable_folder: Option<PathBuf>,
+    pub devices: Vec<GuiDeviceRow>,
+    pub recovered_artifacts: Vec<ArtifactRecord>,
+}
+
+/// Executes `request` synchronously (invoked inside a background worker thread)
+/// and formats outcome titles and headlines in `lang` (`Korean`, `English`, or `Japanese`).
+pub fn execute_gui_job(request: GuiJobRequest, lang: UiLanguage) -> GuiJobOutcome {
+    match request {
+        GuiJobRequest::ListDevices => {
+            let title = match lang {
+                UiLanguage::Korean => "연결된 저장장치 조회",
+                UiLanguage::English => "Storage Device Scan",
+                UiLanguage::Japanese => "接続デバイス検索",
+            };
+            match enumerate_raw_disks() {
+                Ok(disks) => {
+                    let rows: Vec<GuiDeviceRow> = disks
+                        .into_iter()
+                        .map(|d| {
+                            let token = compute_target_fingerprint_token(&d.to_target_identity());
+                            GuiDeviceRow {
+                                info: d,
+                                confirm_token: token,
+                            }
+                        })
+                        .collect();
+                    let count = rows.len();
+                    let cli_text = execute_cli(
+                        Cli {
+                            command: Commands::ListDevices,
+                        },
+                        vec![String::from("forensic-gui"), String::from("list-devices")],
+                    )
+                    .unwrap_or_default();
+
+                    let headline = match lang {
+                        UiLanguage::Korean => {
+                            format!("총 {count}개의 물리 저장장치를 감지했습니다.")
+                        }
+                        UiLanguage::English => {
+                            format!("Detected {count} physical storage device(s).")
+                        }
+                        UiLanguage::Japanese => {
+                            format!("合計 {count} 台の物理ストレージデバイスを検出しました。")
+                        }
+                    };
+
+                    GuiJobOutcome {
+                        title: String::from(title),
+                        success: true,
+                        headline,
+                        detail_log: cli_text,
+                        openable_folder: None,
+                        devices: rows,
+                        recovered_artifacts: Vec::new(),
+                    }
+                }
+                Err(err) => {
+                    let headline = match lang {
+                        UiLanguage::Korean => format!("저장장치 조회 실패: {err}"),
+                        UiLanguage::English => format!("Failed to list storage devices: {err}"),
+                        UiLanguage::Japanese => format!("デバイスの取得に失敗しました: {err}"),
+                    };
+                    GuiJobOutcome {
+                        title: String::from(title),
+                        success: false,
+                        headline,
+                        detail_log: err.to_string(),
+                        openable_folder: None,
+                        devices: Vec::new(),
+                        recovered_artifacts: Vec::new(),
+                    }
+                }
+            }
+        }
+
+        GuiJobRequest::Acquire {
+            source,
+            output,
+            split_mb,
+            verify_after_write,
+            write_blocker_used,
+            case_id,
+            operator,
+        } => {
+            let title = match lang {
+                UiLanguage::Korean => "안전 디스크 이미징",
+                UiLanguage::English => "Safe Disk Imaging",
+                UiLanguage::Japanese => "安全なディスクイメージ作成",
+            };
+            let split_bytes = split_mb
+                .filter(|&mb| mb > 0)
+                .map(|mb| mb.saturating_mul(1024 * 1024));
+            let out_folder = output.parent().map(PathBuf::from);
+            let cmd = Commands::Acquire {
+                source,
+                output: output.clone(),
+                split_bytes,
+                verify_after_write,
+                operator,
+                case_id,
+                evidence_id: String::from("EVID-001"),
+                write_blocker_used,
+            };
+            match execute_cli(
+                Cli { command: cmd },
+                vec![String::from("forensic-gui"), String::from("acquire")],
+            ) {
+                Ok(report) => {
+                    let headline = match lang {
+                        UiLanguage::Korean => format!(
+                            "이미징 및 해시·매니페스트 봉인이 완료되었습니다 ({})",
+                            output.display()
+                        ),
+                        UiLanguage::English => format!(
+                            "Forensic imaging and hash/manifest sealing completed ({})",
+                            output.display()
+                        ),
+                        UiLanguage::Japanese => format!(
+                            "イメージ作成およびハッシュ・マニフェスト封印が完了しました ({})",
+                            output.display()
+                        ),
+                    };
+                    GuiJobOutcome {
+                        title: String::from(title),
+                        success: true,
+                        headline,
+                        detail_log: report,
+                        openable_folder: out_folder,
+                        devices: Vec::new(),
+                        recovered_artifacts: Vec::new(),
+                    }
+                }
+                Err(err) => {
+                    let headline = match lang {
+                        UiLanguage::Korean => format!("이미징 중단: {err}"),
+                        UiLanguage::English => format!("Imaging aborted: {err}"),
+                        UiLanguage::Japanese => format!("イメージ作成が中断されました: {err}"),
+                    };
+                    GuiJobOutcome {
+                        title: String::from(title),
+                        success: false,
+                        headline,
+                        detail_log: err.to_string(),
+                        openable_folder: None,
+                        devices: Vec::new(),
+                        recovered_artifacts: Vec::new(),
+                    }
+                }
+            }
+        }
+
+        GuiJobRequest::Scan {
+            input,
+            deep_sector_scan,
+        } => {
+            let title = match lang {
+                UiLanguage::Korean => "파티션 & 손상 볼륨 진단",
+                UiLanguage::English => "Partition & Volume Diagnostics",
+                UiLanguage::Japanese => "パーティション & ボリューム診断",
+            };
+            let cmd = Commands::Scan {
+                input,
+                deep_sector_scan,
+            };
+            match execute_cli(
+                Cli { command: cmd },
+                vec![String::from("forensic-gui"), String::from("scan")],
+            ) {
+                Ok(report) => {
+                    let headline = match lang {
+                        UiLanguage::Korean => {
+                            String::from("파티션 및 파일 시스템 정밀 스캔이 완료되었습니다.")
+                        }
+                        UiLanguage::English => {
+                            String::from("Partition and hidden file-system scan completed.")
+                        }
+                        UiLanguage::Japanese => String::from(
+                            "パーティションおよびファイルシステムの精密スキャンが完了しました。",
+                        ),
+                    };
+                    GuiJobOutcome {
+                        title: String::from(title),
+                        success: true,
+                        headline,
+                        detail_log: report,
+                        openable_folder: None,
+                        devices: Vec::new(),
+                        recovered_artifacts: Vec::new(),
+                    }
+                }
+                Err(err) => {
+                    let headline = match lang {
+                        UiLanguage::Korean => format!("스캔 실패: {err}"),
+                        UiLanguage::English => format!("Scan failed: {err}"),
+                        UiLanguage::Japanese => format!("スキャンに失敗しました: {err}"),
+                    };
+                    GuiJobOutcome {
+                        title: String::from(title),
+                        success: false,
+                        headline,
+                        detail_log: err.to_string(),
+                        openable_folder: None,
+                        devices: Vec::new(),
+                        recovered_artifacts: Vec::new(),
+                    }
+                }
+            }
+        }
+
+        GuiJobRequest::Recover {
+            input,
+            mapfile,
+            output_dir,
+            carve,
+            carve_full_disk,
+            export_reports,
+            case_id,
+            operator,
+        } => {
+            let title = match lang {
+                UiLanguage::Korean => "파일 복구 & 카빙",
+                UiLanguage::English => "File Recovery & Carving",
+                UiLanguage::Japanese => "ファイル復元 & カービング",
+            };
+            let jsonl_internal = output_dir.join("artifacts.jsonl");
+            let export_csv = if export_reports {
+                Some(output_dir.join("artifacts.csv"))
+            } else {
+                None
+            };
+            let export_sqlite = if export_reports {
+                Some(output_dir.join("artifacts.sqlite"))
+            } else {
+                None
+            };
+            let carve_scope = if carve_full_disk {
+                CliCarveScope::Full
+            } else {
+                CliCarveScope::Unallocated
+            };
+
+            let cmd = Commands::Recover {
+                input,
+                mapfile,
+                output_dir: output_dir.clone(),
+                carve,
+                carve_scope,
+                export_csv,
+                export_jsonl: Some(jsonl_internal.clone()),
+                export_sqlite,
+                operator,
+                case_id,
+                evidence_id: String::from("EVID-001"),
+            };
+
+            match execute_cli(
+                Cli { command: cmd },
+                vec![String::from("forensic-gui"), String::from("recover")],
+            ) {
+                Ok(report) => {
+                    let mut parsed_records = Vec::new();
+                    if let Ok(content) = fs::read_to_string(&jsonl_internal) {
+                        for line in content.lines() {
+                            if let Ok(rec) = serde_json::from_str::<ArtifactRecord>(line) {
+                                parsed_records.push(rec);
+                            }
+                        }
+                    }
+                    let count = parsed_records.len();
+                    let headline = match lang {
+                        UiLanguage::Korean => format!(
+                            "총 {count}개의 파일/아티팩트 복구 및 무결성 봉인이 완료되었습니다."
+                        ),
+                        UiLanguage::English => format!(
+                            "Recovered {count} file(s)/artifact(s) and sealed integrity manifest."
+                        ),
+                        UiLanguage::Japanese => format!(
+                            "合計 {count} 件のファイル/アーティファクト復元と整合性封印が完了しました。"
+                        ),
+                    };
+                    GuiJobOutcome {
+                        title: String::from(title),
+                        success: true,
+                        headline,
+                        detail_log: report,
+                        openable_folder: Some(output_dir),
+                        devices: Vec::new(),
+                        recovered_artifacts: parsed_records,
+                    }
+                }
+                Err(err) => {
+                    let headline = match lang {
+                        UiLanguage::Korean => format!("복구 실패: {err}"),
+                        UiLanguage::English => format!("Recovery failed: {err}"),
+                        UiLanguage::Japanese => format!("復元に失敗しました: {err}"),
+                    };
+                    GuiJobOutcome {
+                        title: String::from(title),
+                        success: false,
+                        headline,
+                        detail_log: err.to_string(),
+                        openable_folder: None,
+                        devices: Vec::new(),
+                        recovered_artifacts: Vec::new(),
+                    }
+                }
+            }
+        }
+
+        GuiJobRequest::Clone {
+            source,
+            target,
+            confirm_token,
+            wipe_tail,
+            case_id,
+            operator,
+        } => {
+            let title = match lang {
+                UiLanguage::Korean => "디스크 직접 복제",
+                UiLanguage::English => "Direct Disk Clone",
+                UiLanguage::Japanese => "ディスク直接複製",
+            };
+            let meta_dir = target.parent().map(|p| p.join("clone_metadata"));
+            let cmd = Commands::Clone {
+                source,
+                target,
+                confirm_target_id: confirm_token,
+                operator,
+                case_id,
+                evidence_id: String::from("EVID-CLONE-001"),
+                metadata_dir: meta_dir.clone(),
+                wipe_tail,
+            };
+            match execute_cli(
+                Cli { command: cmd },
+                vec![String::from("forensic-gui"), String::from("clone")],
+            ) {
+                Ok(report) => {
+                    let headline = match lang {
+                        UiLanguage::Korean => {
+                            String::from("복제 및 Read-back 해시 대조 검증을 통과했습니다.")
+                        }
+                        UiLanguage::English => {
+                            String::from("1:1 clone and Read-back hash verification passed.")
+                        }
+                        UiLanguage::Japanese => {
+                            String::from("1:1複製およびRead-backハッシュ照合検証に合格しました。")
+                        }
+                    };
+                    GuiJobOutcome {
+                        title: String::from(title),
+                        success: true,
+                        headline,
+                        detail_log: report,
+                        openable_folder: meta_dir,
+                        devices: Vec::new(),
+                        recovered_artifacts: Vec::new(),
+                    }
+                }
+                Err(err) => {
+                    let headline = match lang {
+                        UiLanguage::Korean => format!("복제 차단/실패: {err}"),
+                        UiLanguage::English => format!("Clone blocked/failed: {err}"),
+                        UiLanguage::Japanese => {
+                            format!("複製が遮断または失敗しました: {err}")
+                        }
+                    };
+                    GuiJobOutcome {
+                        title: String::from(title),
+                        success: false,
+                        headline,
+                        detail_log: err.to_string(),
+                        openable_folder: None,
+                        devices: Vec::new(),
+                        recovered_artifacts: Vec::new(),
+                    }
+                }
+            }
+        }
+
+        GuiJobRequest::VerifyAudit {
+            audit_log,
+            manifest,
+            pubkey,
+        } => {
+            let title = match lang {
+                UiLanguage::Korean => "감사 로그 무결성 검증",
+                UiLanguage::English => "Audit Integrity Verification",
+                UiLanguage::Japanese => "監査ログ整合性検証",
+            };
+            let clean_pk = pubkey
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let cmd = Commands::VerifyAudit {
+                audit_log,
+                manifest,
+                pubkey: clean_pk,
+            };
+            match execute_cli(
+                Cli { command: cmd },
+                vec![String::from("forensic-gui"), String::from("verify-audit")],
+            ) {
+                Ok(report) => {
+                    let headline = match lang {
+                        UiLanguage::Korean => String::from(
+                            "검증 통과: 해시 체인 변조나 꼬리 절단(Tail Truncation)이 없습니다.",
+                        ),
+                        UiLanguage::English => String::from(
+                            "Verification PASSED: No hash-chain tampering or tail truncation detected.",
+                        ),
+                        UiLanguage::Japanese => String::from(
+                            "検証合格：ハッシュチェーンの改ざんや末尾切断（Tail Truncation）はありません。",
+                        ),
+                    };
+                    GuiJobOutcome {
+                        title: String::from(title),
+                        success: true,
+                        headline,
+                        detail_log: report,
+                        openable_folder: None,
+                        devices: Vec::new(),
+                        recovered_artifacts: Vec::new(),
+                    }
+                }
+                Err(err) => {
+                    let headline = match lang {
+                        UiLanguage::Korean => {
+                            format!("무결성 검증 실패 (변조 또는 불일치 탐지): {err}")
+                        }
+                        UiLanguage::English => {
+                            format!("Integrity verification FAILED (tampering or mismatch): {err}")
+                        }
+                        UiLanguage::Japanese => {
+                            format!("整合性検証に失敗しました（改ざんまたは不一致を検知）: {err}")
+                        }
+                    };
+                    GuiJobOutcome {
+                        title: String::from(title),
+                        success: false,
+                        headline,
+                        detail_log: err.to_string(),
+                        openable_folder: None,
+                        devices: Vec::new(),
+                        recovered_artifacts: Vec::new(),
+                    }
+                }
+            }
+        }
+    }
+}

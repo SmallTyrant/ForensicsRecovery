@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/forensic-core",
+    "crates/forensic-audit",
+    "crates/forensic-io",
+    "crates/forensic-partition",
+    "crates/forensic-fs",
+    "crates/forensic-carver",
+    "crates/forensic-cli",
+    "crates/forensic-gui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.75"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1

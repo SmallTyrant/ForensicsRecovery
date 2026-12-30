@@ -1,0 +1,22 @@
+[package]
+name = "forensic-carver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+aho-corasick = "1"
+forensic-core = { path = "../forensic-core" }
+forensic-io = { path = "../forensic-io" }
+hex = "0.4"
+memchr = "2"
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
