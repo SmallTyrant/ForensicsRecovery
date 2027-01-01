@@ -144,6 +144,25 @@ mod tests {
         assert_eq!(rec_en.recovered_artifacts.len(), 2);
         assert!(rec_en.headline.contains("Recovered 2"));
 
+        // 2-b. Korean execution: RestoreTree copy into a separate directory (original recovered/ must stay intact)
+        let restored_dir = tmp.path().join("gui_restored_tree");
+        let restore_ko = execute_gui_job(
+            GuiJobRequest::RestoreTree {
+                artifacts_csv: rec_dir.join("artifacts.csv"),
+                restore_dir: restored_dir.clone(),
+                include_partial: true,
+            },
+            UiLanguage::Korean,
+        );
+        assert!(
+            restore_ko.success,
+            "restore tree failed: {}",
+            restore_ko.detail_log
+        );
+        assert!(restore_ko.openable_folder.is_some());
+        assert!(restored_dir.is_dir());
+        assert!(restore_ko.headline.contains("복사 완료"));
+
         // 3. Japanese execution: VerifyAudit
         let ver_ja = execute_gui_job(
             GuiJobRequest::VerifyAudit {

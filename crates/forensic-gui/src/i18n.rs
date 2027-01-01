@@ -112,6 +112,7 @@ pub enum HelpId {
     PickRecoverOutputDir,
     PickRecoverMapfile,
     RunRecover,
+    RestoreTree,
 
     // Acquire buttons
     PickAcquireSourceFile,
@@ -159,7 +160,7 @@ pub struct HelpTopic {
 
 impl HelpId {
     #[cfg(test)]
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 32] = [
         Self::NavRecover,
         Self::NavAcquire,
         Self::NavScan,
@@ -170,6 +171,7 @@ impl HelpId {
         Self::PickRecoverOutputDir,
         Self::PickRecoverMapfile,
         Self::RunRecover,
+        Self::RestoreTree,
         Self::PickAcquireSourceFile,
         Self::FindPhysicalDisk,
         Self::PickAcquireOutputFile,
@@ -265,6 +267,13 @@ impl HelpId {
                 what_it_does: "파일 복구 시 해당 파일의 데이터 범위가 물리적 배드섹터와 겹치는지 대조하여, 배드섹터로 0이 채워진 파일을 TRIM 초기화 파일로 오분류하지 않고 '배드섹터 일부 포함'으로 정확히 분류합니다.",
                 safety_note: "선택 사항이며, 비워두더라도 동일 폴더의 .mapfile.json을 자동 탐색합니다.",
                 output_or_effect: "정밀 배드섹터 교차 판정이 활성화됩니다.",
+            },
+            Self::RestoreTree => HelpTopic {
+                title: "원래 폴더 구조로 별도 복사",
+                summary: "포렌식 복구 결과(files/ART-XXXXXX__)를 별도 폴더에 원래 경로·파일명 그대로 복사합니다.",
+                what_it_does: "artifacts.csv의 원본 경로를 읽어 Failed·ZeroedOrTrimmed를 제외하고 안전화된 폴더 계층으로 복사합니다. 카빙 파일은 _Carved_Unallocated에 모으며 동명 파일은 고유 ID를 붙여 보존합니다.",
+                safety_note: "원본 증적 폴더(recovered/)는 절대 수정·이동·삭제하지 않으며, recovered/ 자신이나 그 하위 폴더로 복사하는 시도는 자동 차단됩니다.",
+                output_or_effect: "지정한 별도 폴더에 실사용 가능한 원본 폴더 구조가 생성되며, 원본 recovered/의 무결성 검증(verify-audit)은 그대로 유지됩니다.",
             },
             Self::RunRecover => HelpTopic {
                 title: "복구 시작하기 실행",
@@ -488,6 +497,13 @@ impl HelpId {
                 safety_note: "Optional; if left blank, an adjacent <image>.mapfile.json is loaded automatically when present.",
                 output_or_effect: "Enables bad-sector-aware RecoveryStatus precedence classification.",
             },
+            Self::RestoreTree => HelpTopic {
+                title: "Copy to Original Folder Structure",
+                summary: "Copies forensic recovery output (files/ART-XXXXXX__) into a separate folder using original paths and filenames.",
+                what_it_does: "Reads artifacts.csv, skips Failed and ZeroedOrTrimmed entries, sanitizes reserved Windows names and path traversal segments, groups carved files under _Carved_Unallocated, and preserves duplicate names with artifact IDs.",
+                safety_note: "The sealed recovered/ evidence folder is never modified, moved, or deleted; copying into recovered/ or any subfolder inside it is blocked automatically.",
+                output_or_effect: "Creates a usable original folder hierarchy in the chosen destination while keeping the original recovered/ directory 100% intact for verify-audit.",
+            },
             Self::RunRecover => HelpTopic {
                 title: "Start File Recovery",
                 summary: "Run file-system recovery, optional unallocated carving, and report sealing in the background.",
@@ -709,6 +725,13 @@ impl HelpId {
                 what_it_does: "ファイルのバイト範囲が物理的な不良セクタと重なるか照合し、不良セクタによる0x00埋め領域をSSDのTRIM初期化と誤認せず「不良セクタ一部含む」と正確に分類します。",
                 safety_note: "任意項目です。空欄でも同じフォルダに.mapfile.jsonがあれば自動的に読み込みます。",
                 output_or_effect: "不良セクタ連動の厳密なステータス優先度判定が有効になります。",
+            },
+            Self::RestoreTree => HelpTopic {
+                title: "元のフォルダ構造で別コピー",
+                summary: "フォレンジック復元結果（files/ART-XXXXXX__）を別フォルダへ元の階層・ファイル名でコピーします。",
+                what_it_does: "artifacts.csv の元パスを読み取り、Failed・ZeroedOrTrimmed を除外して安全なパスへコピーします。カービングファイルは _Carved_Unallocated にまとめ、同名ファイルは固有 ID を付けて衝突を回避します。",
+                safety_note: "元の証跡フォルダ（recovered/）は一切変更・移動・削除されません。recovered/ 自体またはその配下へのコピーは自動でブロックされます。",
+                output_or_effect: "指定した別フォルダに元のフォルダ構成が作成され、元の recovered/ の完全性検証（verify-audit）はそのまま維持されます。",
             },
             Self::RunRecover => HelpTopic {
                 title: "復元を開始する",
@@ -978,6 +1001,7 @@ pub struct UiText {
     pub recover_chk_reports: &'static str,
     pub btn_run_recover: &'static str,
     pub progress_recover: &'static str,
+    pub progress_restore_tree: &'static str,
 
     // Acquire screen
     pub acquire_title: &'static str,
@@ -1060,6 +1084,9 @@ pub struct UiText {
 
     // Outcome & Recovered Artifacts table
     pub btn_open_folder: &'static str,
+    pub btn_restore_tree: &'static str,
+    pub btn_restore_tree_pick_csv: &'static str,
+    pub restore_tree_hint: &'static str,
     pub recovered_list_title: &'static str,
     pub search_hint: &'static str,
     pub filter_all: &'static str,
@@ -1179,6 +1206,7 @@ const TEXT_KO: UiText = UiText {
     recover_chk_reports: "복구 파일 명세서(CSV 엑셀 호환 · JSONL · SQLite DB) 및 해시 매니페스트 자동 생성",
     btn_run_recover: "▶ 복구 시작하기",
     progress_recover: "파일 시스템 분석 및 스트리밍 복구/카빙 진행 중...",
+    progress_restore_tree: "원래 폴더 구조로 별도 복사 중...",
 
     acquire_title: "안전 디스크 이미징 (읽기 전용 사본 만들기)",
     acquire_desc: "원본 드라이브나 이미지를 읽기 전용으로 읽어 .dd 사본을 생성합니다. 배드섹터 발견 시 2차 정밀 재시도 후 최종 검증 패스로 정확한 해시를 확정합니다.",
@@ -1254,6 +1282,9 @@ const TEXT_KO: UiText = UiText {
     settings_env_section: "3. 실행 바이너리 무결성 및 법적 범위 고지",
 
     btn_open_folder: "📂 저장 폴더 열기",
+    btn_restore_tree: "📁 원래 폴더 구조로 별도 복사",
+    btn_restore_tree_pick_csv: "다른 artifacts.csv 선택...",
+    restore_tree_hint: "원본 증적(recovered/)은 그대로 보존되며 선택한 별도 폴더로만 복사합니다.",
     recovered_list_title: "복구된 파일 목록",
     search_hint: "파일명 또는 경로 검색...",
     filter_all: "전체",
@@ -1375,6 +1406,7 @@ const TEXT_EN: UiText = UiText {
     recover_chk_reports: "Export artifact catalogs (Excel-compatible CSV · JSONL · SQLite DB) and sealed SHA-256 CaseManifest",
     btn_run_recover: "▶ Start Recovery",
     progress_recover: "Analyzing file systems and streaming recovery/carving...",
+    progress_restore_tree: "Copying files into original folder structure...",
 
     acquire_title: "Safe Disk Imaging (Read-Only Forensic Copy)",
     acquire_desc: "Acquires a .dd image strictly Read-Only. If bad sectors occur, retries in 4 KB/512 B steps and runs a Final Verification Read Pass to seal exact hashes.",
@@ -1450,6 +1482,9 @@ const TEXT_EN: UiText = UiText {
     settings_env_section: "3. Binary Provenance & Legal Scope Notice",
 
     btn_open_folder: "📂 Open Output Folder",
+    btn_restore_tree: "📁 Copy to Original Folders",
+    btn_restore_tree_pick_csv: "Pick another artifacts.csv...",
+    restore_tree_hint: "Keeps the sealed recovered/ folder untouched and copies only into a separate folder.",
     recovered_list_title: "Recovered Files",
     search_hint: "Search filename or path...",
     filter_all: "All",
@@ -1571,6 +1606,7 @@ const TEXT_JA: UiText = UiText {
     recover_chk_reports: "復元ファイル一覧表（Excel対応CSV · JSONL · SQLite DB）およびハッシュマニフェストを自動生成",
     btn_run_recover: "▶ 復元を開始する",
     progress_recover: "ファイルシステム解析およびストリーミング復元・カービングを実行中...",
+    progress_restore_tree: "元のフォルダ構造へ別コピーを実行中...",
 
     acquire_title: "安全なディスクイメージ作成（読み取り専用コピー）",
     acquire_desc: "元ドライブやイメージを読み取り専用で読み取り.ddコピーを作成します。不良セクタ検出時は2次精密再試行後に最終検証パスで正確なハッシュを確定します。",
@@ -1646,6 +1682,9 @@ const TEXT_JA: UiText = UiText {
     settings_env_section: "3. 実行バイナリ証明 & 法的範囲の告知",
 
     btn_open_folder: "📂 保存フォルダを開く",
+    btn_restore_tree: "📁 元のフォルダ構造で別コピー",
+    btn_restore_tree_pick_csv: "別の artifacts.csv を選択...",
+    restore_tree_hint: "元の証跡（recovered/）は変更せず、指定した別フォルダへコピーします。",
     recovered_list_title: "復元されたファイル一覧",
     search_hint: "ファイル名またはパスを検索...",
     filter_all: "すべて",

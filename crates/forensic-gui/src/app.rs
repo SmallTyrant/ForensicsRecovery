@@ -2173,37 +2173,14 @@ impl ForensicGuiApp {
                         },
                     );
                 }
+
                 ui.add_space(10.0);
                 ui.separator();
                 ui.add_space(6.0);
 
-                let (restore_btn_label, restore_pick_csv_label, restore_hint, restore_progress) =
-                    if t.btn_run_recover.contains("복구") {
-                        (
-                            "📁 원래 폴더 구조로 별도 복사",
-                            "다른 artifacts.csv 선택...",
-                            "원본 증적(recovered/)은 수정하지 않고 별도 폴더로만 복사합니다.",
-                            "원래 폴더 구조로 복사 중...",
-                        )
-                    } else if t.btn_run_recover.contains("復元") {
-                        (
-                            "📁 元のフォルダ構造で別コピー",
-                            "別の artifacts.csv を選択...",
-                            "元の証跡(recovered/)は変更せず、別フォルダへコピーします。",
-                            "元のフォルダ構造へコピー中...",
-                        )
-                    } else {
-                        (
-                            "📁 Copy to Original Folder Structure",
-                            "Pick another artifacts.csv...",
-                            "Keeps the sealed recovered/ folder untouched and copies to a separate folder.",
-                            "Copying to original folder structure...",
-                        )
-                    };
-
                 let mut picked_csv: Option<PathBuf> = None;
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button(restore_btn_label).clicked() {
+                    if self.button_with_help(ui, t.btn_restore_tree, HelpId::RestoreTree) {
                         let out_dir = self.recover_output_dir.trim();
                         let default_csv = (!out_dir.is_empty())
                             .then(|| PathBuf::from(out_dir).join("artifacts.csv"))
@@ -2214,22 +2191,32 @@ impl ForensicGuiApp {
                                 .pick_file()
                         });
                     }
-                    if ui.button(restore_pick_csv_label).clicked() {
+                    ui.add_space(4.0);
+                    let pick_csv_btn = egui::Button::new(
+                        RichText::new(t.btn_restore_tree_pick_csv)
+                            .size(13.2)
+                            .color(TEXT_PRIMARY),
+                    )
+                    .wrap_mode(egui::TextWrapMode::Extend)
+                    .min_size(egui::vec2(0.0, 28.0));
+                    if ui.add(pick_csv_btn).clicked() {
                         picked_csv = rfd::FileDialog::new()
                             .add_filter("Artifacts CSV", &["csv"])
                             .pick_file();
                     }
                 });
-                ui.label(RichText::new(restore_hint).size(11.8).color(TEXT_MUTED));
+                ui.label(
+                    RichText::new(t.restore_tree_hint)
+                        .size(11.8)
+                        .color(TEXT_MUTED),
+                );
 
-                if let Some((artifacts_csv, restore_dir)) = picked_csv.and_then(|csv| {
-                    rfd::FileDialog::new()
-                        .pick_folder()
-                        .map(|dir| (csv, dir))
-                }) {
+                if let Some((artifacts_csv, restore_dir)) = picked_csv
+                    .and_then(|csv| rfd::FileDialog::new().pick_folder().map(|dir| (csv, dir)))
+                {
                     self.spawn_job(
                         ctx,
-                        restore_progress,
+                        t.progress_restore_tree,
                         GuiJobRequest::RestoreTree {
                             artifacts_csv,
                             restore_dir,
@@ -3124,8 +3111,11 @@ impl ForensicGuiApp {
             .show(ui, |ui| {
                 ui.set_width(banner_inner_w);
                 if let Some(ref folder) = openable_folder {
-                    let btn_reserve = 190.0;
+                    let artifacts_csv_path = folder.join("artifacts.csv");
+                    let has_artifacts_csv = artifacts_csv_path.is_file();
+                    let btn_reserve = if has_artifacts_csv { 450.0 } else { 190.0 };
                     let text_w = (banner_inner_w - btn_reserve - 8.0).max(160.0);
+                    let mut restore_csv_to_run: Option<PathBuf> = None;
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.set_width(text_w);
@@ -3151,9 +3141,33 @@ impl ForensicGuiApp {
                                 ) {
                                     Self::open_folder_in_os_explorer(folder);
                                 }
+                                if has_artifacts_csv {
+                                    ui.add_space(6.0);
+                                    if self.button_with_help(
+                                        ui,
+                                        t.btn_restore_tree,
+                                        HelpId::RestoreTree,
+                                    ) {
+                                        restore_csv_to_run = Some(artifacts_csv_path);
+                                    }
+                                }
                             },
                         );
                     });
+                    if let Some((artifacts_csv, restore_dir)) = restore_csv_to_run
+                        .and_then(|csv| rfd::FileDialog::new().pick_folder().map(|dir| (csv, dir)))
+                    {
+                        let egui_ctx = ui.ctx().clone();
+                        self.spawn_job(
+                            &egui_ctx,
+                            t.progress_restore_tree,
+                            GuiJobRequest::RestoreTree {
+                                artifacts_csv,
+                                restore_dir,
+                                include_partial: true,
+                            },
+                        );
+                    }
                 } else {
                     ui.vertical(|ui| {
                         ui.set_width(banner_inner_w);
