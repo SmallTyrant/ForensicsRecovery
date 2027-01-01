@@ -317,7 +317,7 @@ mod tests {
 
         #[cfg(windows)]
         {
-            use crate::quick_recovery::{QuickDeletedItem, QuickItemBacking};
+            use crate::quick_recovery::{QuickDeletedItem, QuickItemBacking, QuickSurvivalHint};
             let rb_item = QuickDeletedItem {
                 selected: true,
                 item_key: String::from("rb:C:\\$Recycle.Bin\\S-1-5-21\\$R123456.mp4"),
@@ -325,6 +325,7 @@ mod tests {
                 original_path: String::from("C:\\Users\\demo\\clip.mp4"),
                 size_bytes: 1024,
                 is_deleted: true,
+                survival_hint: QuickSurvivalHint::High,
                 deleted_or_modified_time: String::from("2026-12-30T00:00:00Z"),
                 source_label: String::from("RecycleBin"),
                 backing: QuickItemBacking::RecycleBinFile {
@@ -360,6 +361,145 @@ mod tests {
             )
             .is_none());
         }
+
+        Ok(())
+    }
+
+    #[test]
+    fn quick_recovery_preserves_folders_detects_overwritten_headers_exports_certificate_and_previews_png(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::path::Path;
+
+        use crate::quick_recovery::{
+            read_quick_item_preview, recover_selected_items_with_options,
+            resolve_preserved_output_dir, QuickDeletedItem, QuickItemBacking, QuickRecoverOptions,
+            QuickSurvivalHint, QuickVerifyStatus,
+        };
+
+        let tmp = TempDir::new()?;
+
+        // 1. Verify path-traversal-proof preserved directory reconstruction
+        let base_out = tmp.path().join("restored");
+        let safe_sub = resolve_preserved_output_dir(
+            &base_out,
+            r"C:\..\..\Users\demo\CON\2026_Taxes\receipt.pdf",
+        );
+        assert_eq!(
+            safe_sub,
+            base_out
+                .join("Users")
+                .join("demo")
+                .join("_CON")
+                .join("2026_Taxes")
+        );
+
+        // 2. Create a valid 1x1 PNG file and an overwritten `.jpg` file
+        let valid_png: [u8; 67] = [
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0xC9, 0xFE, 0x92,
+            0xEF, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42,
+        ];
+        // Append final CRC byte of IEND (`0x82`) -> 68-byte valid 1x1 PNG
+        let mut png_vec = Vec::from(&valid_png[..]);
+        png_vec.push(0x82);
+
+        let src_dir = tmp.path().join("mock_src");
+        fs::create_dir_all(&src_dir)?;
+        let png_src = src_dir.join("evidence_photo.png");
+        let overwritten_jpg_src = src_dir.join("overwritten_photo.jpg");
+        fs::write(&png_src, &png_vec)?;
+        fs::write(&overwritten_jpg_src, b"NOT_A_JPEG_CLUSTER_WAS_OVERWRITTEN!")?;
+
+        let items = [
+            QuickDeletedItem {
+                selected: true,
+                item_key: String::from("item_png"),
+                file_name: String::from("evidence_photo.png"),
+                original_path: String::from(r"/Cases/Photos/evidence_photo.png"),
+                size_bytes: png_vec.len() as u64,
+                is_deleted: true,
+                survival_hint: QuickSurvivalHint::High,
+                deleted_or_modified_time: String::from("2026-12-30T12:00:00Z"),
+                source_label: String::from("Test"),
+                backing: QuickItemBacking::RecycleBinFile {
+                    data_file_path: png_src,
+                },
+            },
+            QuickDeletedItem {
+                selected: true,
+                item_key: String::from("item_bad_jpg"),
+                file_name: String::from("overwritten_photo.jpg"),
+                original_path: String::from(r"/Cases/Photos/overwritten_photo.jpg"),
+                size_bytes: 35,
+                is_deleted: true,
+                survival_hint: QuickSurvivalHint::SuspectOverwrite,
+                deleted_or_modified_time: String::from("2026-12-30T11:00:00"),
+                source_label: String::from("Test"),
+                backing: QuickItemBacking::RecycleBinFile {
+                    data_file_path: overwritten_jpg_src,
+                },
+            },
+        ];
+
+        // 3. Live Preview decodes the 1x1 PNG into RGBA8 thumbnail and flags overwritten JPG
+        let png_preview = read_quick_item_preview(&items[0])?;
+        assert_eq!(png_preview.survival_hint, QuickSurvivalHint::High);
+        assert!(png_preview.decoded_rgba_thumb.is_some());
+        assert!(png_preview.hex_dump.contains("89 50 4E 47"));
+
+        let bad_jpg_preview = read_quick_item_preview(&items[1])?;
+        assert_eq!(
+            bad_jpg_preview.survival_hint,
+            QuickSurvivalHint::SuspectOverwrite
+        );
+
+        // 4. Recover with folder preservation + Court HTML Certificate (onto a temp subfolder)
+        // Note: on Windows same-drive guard blocks `RecycleBinFile` when `src` and `dst` share a drive letter,
+        // so test folder preservation & magic header classification on a synthetic FAT32 image!
+        let mut fat_img = build_synthetic_fat32_with_pdf();
+        let data_start = 40 * 512usize;
+        // Overwrite `HELLO.TXT` entry in root dir with `PHOTO   JPG` whose cluster 3 holds ASCII `"GUI Test OK!"` (not FF D8 FF!)
+        fat_img[data_start..data_start + 11].copy_from_slice(b"\xE5HOTO   JPG");
+        let fat_img_path = tmp.path().join("overwritten_fat.img");
+        fs::write(&fat_img_path, &fat_img)?;
+
+        let fat_scan = crate::quick_recovery::scan_recently_deleted_with_cancel(
+            &crate::quick_recovery::QuickSourceKind::ImageFile { path: fat_img_path },
+            true,
+            None,
+        )?;
+        assert_eq!(fat_scan.items.len(), 1);
+        assert_eq!(
+            fat_scan.items[0].survival_hint,
+            QuickSurvivalHint::SuspectOverwrite
+        );
+
+        let mut fat_items = fat_scan.items;
+        fat_items[0].selected = true;
+        fat_items[0].original_path = String::from("/DCIM/Camera/_HOTO.JPG");
+
+        let out_dir = tmp.path().join("selective_cert_out");
+        let opts = QuickRecoverOptions {
+            preserve_folder_structure: true,
+            export_court_certificate: true,
+            case_id: String::from("CASE-2027-CERT"),
+            operator: String::from("examiner_lee"),
+        };
+        let summary = recover_selected_items_with_options(&fat_items, &out_dir, &opts, None)?;
+        assert_eq!(summary.matched_count, 0);
+        assert_eq!(summary.mismatch_or_degraded_count, 1);
+        let res = summary
+            .item_results
+            .get(&fat_items[0].item_key)
+            .ok_or("missing item result")?;
+        assert!(matches!(
+            res.status,
+            QuickVerifyStatus::HashMismatchOrDegraded { .. }
+        ));
+        assert!(Path::new(&out_dir).join("DCIM").join("Camera").is_dir());
+        assert!(out_dir.join("evidence_certificate.html").is_file());
 
         Ok(())
     }

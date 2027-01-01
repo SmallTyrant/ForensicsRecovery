@@ -37,13 +37,113 @@ pub use types::{
 use forensic_core::BlockDevice;
 use serde::{Deserialize, Serialize};
 
-/// Unified disk partition discovery report combining GPT, MBR/EBR, and fallback VBR/Superblock hunting.
+/// Recognized full-disk / volume encryption schemes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EncryptedVolumeScheme {
+    BitLocker,
+    Luks1,
+    Luks2,
+    AppleApfsOrFileVault,
+}
+
+impl EncryptedVolumeScheme {
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::BitLocker => "Windows BitLocker (-FVE-FS-)",
+            Self::Luks1 => "Linux LUKS1 Encrypted Volume",
+            Self::Luks2 => "Linux LUKS2 Encrypted Volume",
+            Self::AppleApfsOrFileVault => "Apple APFS / FileVault Container",
+        }
+    }
+}
+
+/// Diagnostic notice emitted when a partition or raw volume contains full-volume encryption.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EncryptedVolumeNotice {
+    pub offset_bytes: u64,
+    pub partition_index: Option<usize>,
+    pub scheme: EncryptedVolumeScheme,
+    pub guidance: String,
+}
+
+/// Probes whole-disk offset `0` and each discovered partition start offset for known
+/// volume encryption headers (`BitLocker`, `LUKS1/2`, `Apple APFS / FileVault`).
+pub fn detect_encrypted_volumes(
+    device: &dyn BlockDevice,
+    partitions: &[DiscoveredPartition],
+) -> Vec<EncryptedVolumeNotice> {
+    use forensic_core::ReadStatus;
+
+    let mut targets: Vec<(u64, Option<usize>)> = vec![(0, None)];
+    for p in partitions {
+        if !targets.iter().any(|&(off, _)| off == p.start_offset_bytes) {
+            targets.push((p.start_offset_bytes, Some(p.index)));
+        }
+    }
+
+    let mut notices = Vec::new();
+    let mut hdr = [0u8; 512];
+
+    for (off, p_idx) in targets {
+        if off.saturating_add(512) > device.size_bytes() {
+            continue;
+        }
+        let ok = matches!(
+            device.read_at(off, &mut hdr),
+            Ok(ReadStatus::Full) | Ok(ReadStatus::Partial { bytes_read: 512 })
+        );
+        if !ok {
+            continue;
+        }
+
+        let detected = if &hdr[3..11] == b"-FVE-FS-" || &hdr[0..8] == b"-FVE-FS-" {
+            Some((
+                EncryptedVolumeScheme::BitLocker,
+                "BitLocker encrypted volume detected; unlock or decrypt with BitLocker Recovery Key before file-system parsing.",
+            ))
+        } else if hdr[0..6] == [b'L', b'U', b'K', b'S', 0xBA, 0xBE] {
+            let ver = u16::from_be_bytes([hdr[6], hdr[7]]);
+            let scheme = if ver == 2 {
+                EncryptedVolumeScheme::Luks2
+            } else {
+                EncryptedVolumeScheme::Luks1
+            };
+            Some((
+                scheme,
+                "Linux LUKS encrypted volume detected; unlock via cryptsetup/passphrase before file-system parsing.",
+            ))
+        } else if &hdr[32..36] == b"NXSB" {
+            Some((
+                EncryptedVolumeScheme::AppleApfsOrFileVault,
+                "Apple APFS / FileVault container detected; APFS decryption/mounting required.",
+            ))
+        } else {
+            None
+        };
+
+        if let Some((scheme, msg)) = detected {
+            notices.push(EncryptedVolumeNotice {
+                offset_bytes: off,
+                partition_index: p_idx,
+                scheme,
+                guidance: String::from(msg),
+            });
+        }
+    }
+
+    notices
+}
+
+/// Unified disk partition discovery report combining GPT, MBR/EBR, fallback VBR/Superblock hunting,
+/// and encrypted volume detection (`BitLocker`, `LUKS`, `APFS/FileVault`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiskPartitionAnalysis {
     pub gpt: Option<GptParseReport>,
     pub mbr: Option<MbrParseReport>,
     pub hunt: Option<HuntReport>,
     pub partitions: Vec<DiscoveredPartition>,
+    pub encrypted_volumes: Vec<EncryptedVolumeNotice>,
 }
 
 /// Inspects `device` for GPT (including Backup GPT recovery when Primary GPT is destroyed),
@@ -81,11 +181,14 @@ pub fn analyze_disk_partitions(
         None
     };
 
+    let encrypted_volumes = detect_encrypted_volumes(device, &partitions);
+
     Ok(DiskPartitionAnalysis {
         gpt,
         mbr,
         hunt,
         partitions,
+        encrypted_volumes,
     })
 }
 
@@ -626,6 +729,49 @@ mod tests {
             );
             assert!(!rej.reasons.is_empty());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn detects_bitlocker_luks2_and_apfs_encrypted_volumes() -> TestResult {
+        let mut disk = vec![0u8; 4 * 1024 * 1024];
+        // MBR with 3 partitions at 1 MiB, 2 MiB, 3 MiB
+        write_mbr_slot(&mut disk[0..512], 0, false, 0x07, 2048, 2048);
+        write_mbr_slot(&mut disk[0..512], 1, false, 0x83, 4096, 2048);
+        write_mbr_slot(&mut disk[0..512], 2, false, 0xAF, 6144, 2048);
+
+        // Partition 1 (1 MiB): BitLocker `-FVE-FS-` at +3..11
+        let p1 = 1024 * 1024usize;
+        disk[p1..p1 + 3].copy_from_slice(&[0xEB, 0x58, 0x90]);
+        disk[p1 + 3..p1 + 11].copy_from_slice(b"-FVE-FS-");
+
+        // Partition 2 (2 MiB): LUKS2 (`LUKS\xBA\xBE` + big-endian version `2`)
+        let p2 = 2 * 1024 * 1024usize;
+        disk[p2..p2 + 8].copy_from_slice(&[b'L', b'U', b'K', b'S', 0xBA, 0xBE, 0x00, 0x02]);
+
+        // Partition 3 (3 MiB): Apple APFS container superblock (`NXSB` at +32..36)
+        let p3 = 3 * 1024 * 1024usize;
+        disk[p3 + 32..p3 + 36].copy_from_slice(b"NXSB");
+
+        let dev = MemoryBlockDevice::new("encrypted-multi-disk", 512, disk)?;
+        let analysis = analyze_disk_partitions(&dev, HuntMode::FastAligned1MiB, false)?;
+
+        assert_eq!(analysis.encrypted_volumes.len(), 3);
+        assert_eq!(
+            analysis.encrypted_volumes[0].scheme,
+            EncryptedVolumeScheme::BitLocker
+        );
+        assert_eq!(analysis.encrypted_volumes[0].offset_bytes, p1 as u64);
+        assert_eq!(
+            analysis.encrypted_volumes[1].scheme,
+            EncryptedVolumeScheme::Luks2
+        );
+        assert_eq!(analysis.encrypted_volumes[1].offset_bytes, p2 as u64);
+        assert_eq!(
+            analysis.encrypted_volumes[2].scheme,
+            EncryptedVolumeScheme::AppleApfsOrFileVault
+        );
+        assert_eq!(analysis.encrypted_volumes[2].offset_bytes, p3 as u64);
         Ok(())
     }
 }

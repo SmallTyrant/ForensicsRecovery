@@ -417,6 +417,7 @@ pub fn acquire_image(
     // ========================================================================
     let mut offset = 0u64;
     while offset < total_size {
+        forensic_core::check_io_interrupted()?;
         let to_read = ((total_size - offset) as usize).min(config.chunk_size_bytes);
         let chunk_buf = io_buf.subslice_mut(to_read)?;
         let status = source.read_at(offset, chunk_buf)?;
@@ -542,6 +543,7 @@ pub fn acquire_image(
             let mut win_off = bad_ext.offset;
 
             while win_off < ext_end {
+                forensic_core::check_io_interrupted()?;
                 let win_len = ((ext_end - win_off) as usize).min(coarse_step);
 
                 // Step A: Try 4 KiB coarse read first whenever window spans more than 1 logical sector
@@ -724,12 +726,18 @@ pub fn acquire_image(
         config.notes.take(),
         exported_artifact_hashes,
     )?;
-    if let Some(keypair) = &config.signing_key {
-        sign_manifest(&mut manifest, keypair)?;
-    }
+    let sig = match &config.signing_key {
+        Some(keypair) => sign_manifest(&mut manifest, keypair)?,
+        None => {
+            let ephemeral_kp = Ed25519KeyPair::generate()?;
+            sign_manifest(&mut manifest, &ephemeral_kp)?
+        }
+    };
 
     let manifest_json = serde_json::to_string_pretty(&manifest)?;
     fs::write(&manifest_path, manifest_json)?;
+    let pubkey_sidecar_path = append_extension(&manifest_path, ".pubkey.hex");
+    fs::write(&pubkey_sidecar_path, format!("{}\n", sig.public_key_hex))?;
 
     Ok(AcquireReport {
         image_paths,

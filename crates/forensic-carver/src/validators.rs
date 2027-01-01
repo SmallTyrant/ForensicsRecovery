@@ -7,7 +7,8 @@ use crate::stage1::SignatureFamily;
 
 const CURSOR_WINDOW_BYTES: usize = 64 * 1024;
 
-/// Final identified carved file format (refining `ZipContainer` into `Zip`, `Docx`, or `Xlsx`).
+/// Final identified carved file format (refining `ZipContainer` into `Zip`, `Docx`, `Xlsx`, or `Hwpx`,
+/// and ISO-BMFF `ftyp` into `Mp4` or `Heic`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum CarvedFileType {
@@ -16,8 +17,12 @@ pub enum CarvedFileType {
     Zip,
     Docx,
     Xlsx,
+    Hwpx,
+    Hwp,
     Pdf,
     Mp4,
+    Heic,
+    SevenZip,
 }
 
 impl CarvedFileType {
@@ -28,8 +33,12 @@ impl CarvedFileType {
             Self::Zip => "zip",
             Self::Docx => "docx",
             Self::Xlsx => "xlsx",
+            Self::Hwpx => "hwpx",
+            Self::Hwp => "hwp",
             Self::Pdf => "pdf",
             Self::Mp4 => "mp4",
+            Self::Heic => "heic",
+            Self::SevenZip => "7z",
         }
     }
 
@@ -40,8 +49,12 @@ impl CarvedFileType {
             Self::Zip => "Carving_ZIP",
             Self::Docx => "Carving_DOCX",
             Self::Xlsx => "Carving_XLSX",
+            Self::Hwpx => "Carving_HWPX",
+            Self::Hwp => "Carving_HWP",
             Self::Pdf => "Carving_PDF",
             Self::Mp4 => "Carving_MP4",
+            Self::Heic => "Carving_HEIC",
+            Self::SevenZip => "Carving_7Z",
         }
     }
 }
@@ -226,6 +239,8 @@ pub fn validate_candidate_stream(
         SignatureFamily::ZipContainer => validate_zip_container(&mut cursor),
         SignatureFamily::Pdf => validate_pdf(&mut cursor),
         SignatureFamily::Mp4 => validate_mp4(&mut cursor),
+        SignatureFamily::OleCompound => validate_ole_hwp(&mut cursor),
+        SignatureFamily::SevenZip => validate_7z(&mut cursor),
     }
 }
 
@@ -703,9 +718,23 @@ fn validate_zip_container(cursor: &mut BoundedStreamCursor<'_>) -> CoreResult<Va
                     file_type = CarvedFileType::Docx;
                 } else if name_buf.starts_with(b"xl/") {
                     file_type = CarvedFileType::Xlsx;
+                } else if name_buf == b"Contents/header.xml"
+                    || name_buf.starts_with(b"Contents/section")
+                    || name_buf == b"Contents/content.hpf"
+                {
+                    file_type = CarvedFileType::Hwpx;
                 }
 
                 let data_pos = name_pos + (name_len as u64) + (extra_len as u64);
+                if name_buf == b"mimetype" && method == 0 && (7..=64).contains(&comp_size) {
+                    let mut mime_buf = [0u8; 64];
+                    let mlen = comp_size as usize;
+                    if cursor.read_exact_rel(data_pos, &mut mime_buf[..mlen])?
+                        && mime_buf[..mlen].windows(7).any(|w| w == b"hwp+zip")
+                    {
+                        file_type = CarvedFileType::Hwpx;
+                    }
+                }
                 let has_data_desc = (gp_flags & 0x0008) != 0;
 
                 if !has_data_desc {
@@ -1011,7 +1040,7 @@ fn validate_pdf(cursor: &mut BoundedStreamCursor<'_>) -> CoreResult<ValidationOu
 }
 
 // ============================================================================
-// 5. MP4 (`ftyp` + Top-Level Atom `moov`, `mdat`, etc. Size-Chain Validator)
+// 5. MP4 & HEIC (`ftyp` + Top-Level ISO-BMFF Atom Size-Chain Validator)
 // ============================================================================
 
 fn is_known_mp4_top_atom(fourcc: &[u8; 4]) -> bool {
@@ -1028,10 +1057,43 @@ fn is_known_mp4_top_atom(fourcc: &[u8; 4]) -> bool {
             | b"skip"
             | b"wide"
             | b"meta"
+            | b"pict"
             | b"uuid"
             | b"udta"
             | b"edts"
     )
+}
+
+fn is_heif_brand(brand: &[u8]) -> bool {
+    matches!(
+        brand,
+        b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"mif1" | b"msf1"
+    )
+}
+
+fn detect_iso_bmff_file_type(
+    cursor: &mut BoundedStreamCursor<'_>,
+    ftyp_size: u64,
+) -> CoreResult<CarvedFileType> {
+    let inspect_len = (ftyp_size as usize).min(256);
+    if inspect_len < 12 {
+        return Ok(CarvedFileType::Mp4);
+    }
+    let mut ftyp_buf = vec![0u8; inspect_len];
+    if !cursor.read_exact_rel(0, &mut ftyp_buf)? {
+        return Ok(CarvedFileType::Mp4);
+    }
+    if is_heif_brand(&ftyp_buf[8..12]) {
+        return Ok(CarvedFileType::Heic);
+    }
+    let mut off = 16usize;
+    while off + 4 <= inspect_len {
+        if is_heif_brand(&ftyp_buf[off..off + 4]) {
+            return Ok(CarvedFileType::Heic);
+        }
+        off += 4;
+    }
+    Ok(CarvedFileType::Mp4)
 }
 
 fn validate_mp4(cursor: &mut BoundedStreamCursor<'_>) -> CoreResult<ValidationOutcome> {
@@ -1053,8 +1115,11 @@ fn validate_mp4(cursor: &mut BoundedStreamCursor<'_>) -> CoreResult<ValidationOu
         return Ok(ValidationOutcome::RejectFalsePositive);
     }
 
+    let container_type = detect_iso_bmff_file_type(cursor, ftyp_size)?;
+
     let mut pos = ftyp_size;
     let mut saw_moov = false;
+    let mut saw_meta = false;
     let mut saw_mdat_or_moof = false;
     let mut atoms_count = 1u32;
 
@@ -1068,7 +1133,7 @@ fn validate_mp4(cursor: &mut BoundedStreamCursor<'_>) -> CoreResult<ValidationOu
         let fourcc = [hdr[4], hdr[5], hdr[6], hdr[7]];
 
         if !is_known_mp4_top_atom(&fourcc) {
-            // Reached unallocated slack / next disk data after consuming complete MP4 atoms!
+            // Reached unallocated slack / next disk data after consuming complete ISO-BMFF atoms!
             break;
         }
 
@@ -1076,18 +1141,18 @@ fn validate_mp4(cursor: &mut BoundedStreamCursor<'_>) -> CoreResult<ValidationOu
             let mut ext64 = [0u8; 8];
             if !cursor.read_exact_rel(pos + 8, &mut ext64)? {
                 return Ok(ValidationOutcome::PartialTruncated {
-                    file_type: CarvedFileType::Mp4,
+                    file_type: container_type,
                     carved_len: cursor.max_len(),
                     expected_len: pos + 16,
-                    reason: String::from("MP4 truncated reading 64-bit atom largesize"),
+                    reason: String::from("ISO-BMFF truncated reading 64-bit atom largesize"),
                 });
             }
             let sz = u64::from_be_bytes(ext64);
             if sz < 16 {
                 return Ok(ValidationOutcome::CarvedConflict {
-                    file_type: CarvedFileType::Mp4,
+                    file_type: container_type,
                     carved_len: pos,
-                    reason: format!("invalid MP4 64-bit atom size {sz} (< 16)"),
+                    reason: format!("invalid ISO-BMFF 64-bit atom size {sz} (< 16)"),
                 });
             }
             sz
@@ -1096,10 +1161,10 @@ fn validate_mp4(cursor: &mut BoundedStreamCursor<'_>) -> CoreResult<ValidationOu
         } else {
             // `size32 < 8` (including `0`) on a known fourcc -> invalid/corrupt size chain
             return Ok(ValidationOutcome::CarvedConflict {
-                file_type: CarvedFileType::Mp4,
+                file_type: container_type,
                 carved_len: pos,
                 reason: format!(
-                    "MP4 atom '{}' declared invalid size {size32}",
+                    "ISO-BMFF atom '{}' declared invalid size {size32}",
                     String::from_utf8_lossy(&fourcc)
                 ),
             });
@@ -1108,11 +1173,11 @@ fn validate_mp4(cursor: &mut BoundedStreamCursor<'_>) -> CoreResult<ValidationOu
         let next_pos = pos.saturating_add(atom_size);
         if next_pos > cursor.max_len() {
             return Ok(ValidationOutcome::PartialTruncated {
-                file_type: CarvedFileType::Mp4,
+                file_type: container_type,
                 carved_len: cursor.max_len(),
                 expected_len: next_pos,
                 reason: format!(
-                    "MP4 atom '{}' ({atom_size} bytes) exceeded max_carve_size or EOF",
+                    "ISO-BMFF atom '{}' ({atom_size} bytes) exceeded max_carve_size or EOF",
                     String::from_utf8_lossy(&fourcc)
                 ),
             });
@@ -1120,6 +1185,9 @@ fn validate_mp4(cursor: &mut BoundedStreamCursor<'_>) -> CoreResult<ValidationOu
 
         if &fourcc == b"moov" {
             saw_moov = true;
+        }
+        if &fourcc == b"meta" {
+            saw_meta = true;
         }
         if &fourcc == b"mdat" || &fourcc == b"moof" {
             saw_mdat_or_moof = true;
@@ -1133,17 +1201,329 @@ fn validate_mp4(cursor: &mut BoundedStreamCursor<'_>) -> CoreResult<ValidationOu
         return Ok(ValidationOutcome::RejectFalsePositive);
     }
 
-    if saw_moov && saw_mdat_or_moof {
+    let structurally_complete = match container_type {
+        CarvedFileType::Heic => (saw_meta || saw_moov) && saw_mdat_or_moof,
+        _ => saw_moov && saw_mdat_or_moof,
+    };
+
+    if structurally_complete {
         Ok(ValidationOutcome::VerifiedFull {
-            file_type: CarvedFileType::Mp4,
+            file_type: container_type,
             carved_len: pos,
         })
     } else {
         Ok(ValidationOutcome::CarvedConflict {
-            file_type: CarvedFileType::Mp4,
+            file_type: container_type,
             carved_len: pos,
             reason: format!(
-                "MP4 atom chain incomplete at offset {pos} (saw_moov={saw_moov}, saw_mdat={saw_mdat_or_moof})"
+                "ISO-BMFF atom chain incomplete at offset {pos} (saw_moov={saw_moov}, saw_meta={saw_meta}, saw_mdat={saw_mdat_or_moof})"
+            ),
+        })
+    }
+}
+
+// ============================================================================
+// 6. Hancom HWP v5 (`MS-CFB` OLE2 Header + FAT Allocation + Directory Stream Check)
+// ============================================================================
+
+const OLE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+const OLE_FREESECT: u32 = 0xFFFF_FFFF;
+const OLE_ENDOFCHAIN: u32 = 0xFFFF_FFFE;
+const OLE_MAX_REGULAR_SEC: u32 = 0xFFFF_FFFA;
+
+fn decode_ole_dir_entry_name(entry: &[u8; 128]) -> Option<String> {
+    let byte_len = u16::from_le_bytes([entry[64], entry[65]]) as usize;
+    if !(2..=64).contains(&byte_len) || !byte_len.is_multiple_of(2) {
+        return None;
+    }
+    let mut units = Vec::with_capacity(byte_len / 2);
+    for &[lo, hi] in entry[..byte_len].as_chunks::<2>().0 {
+        let u = u16::from_le_bytes([lo, hi]);
+        if u == 0 {
+            break;
+        }
+        units.push(u);
+    }
+    Some(String::from_utf16_lossy(&units))
+}
+
+fn validate_ole_hwp(cursor: &mut BoundedStreamCursor<'_>) -> CoreResult<ValidationOutcome> {
+    let mut hdr = [0u8; 512];
+    if !cursor.read_exact_rel(0, &mut hdr)? || hdr[0..8] != OLE_MAGIC {
+        return Ok(ValidationOutcome::RejectFalsePositive);
+    }
+
+    let major_ver = u16::from_le_bytes([hdr[26], hdr[27]]);
+    let byte_order = u16::from_le_bytes([hdr[28], hdr[29]]);
+    let sector_shift = u16::from_le_bytes([hdr[30], hdr[31]]);
+    let mini_shift = u16::from_le_bytes([hdr[32], hdr[33]]);
+
+    if byte_order != 0xFFFE
+        || !matches!(major_ver, 3 | 4)
+        || !matches!(sector_shift, 9 | 12)
+        || mini_shift != 6
+    {
+        return Ok(ValidationOutcome::RejectFalsePositive);
+    }
+
+    let sector_size = 1u64 << sector_shift;
+    let num_fat_sectors = u32::from_le_bytes([hdr[44], hdr[45], hdr[46], hdr[47]]);
+    let first_dir_sec = u32::from_le_bytes([hdr[48], hdr[49], hdr[50], hdr[51]]);
+    let first_difat_sec = u32::from_le_bytes([hdr[68], hdr[69], hdr[70], hdr[71]]);
+    let num_difat_sectors = u32::from_le_bytes([hdr[72], hdr[73], hdr[74], hdr[75]]);
+
+    if num_fat_sectors == 0 || num_fat_sectors > 4096 || first_dir_sec > OLE_MAX_REGULAR_SEC {
+        return Ok(ValidationOutcome::RejectFalsePositive);
+    }
+
+    // Collect FAT sector IDs from header DIFAT[0..109] + optional DIFAT sector chain
+    let mut fat_sec_ids: Vec<u32> = Vec::with_capacity(num_fat_sectors.min(512) as usize);
+    let mut max_allocated_sec: u32 = first_dir_sec;
+
+    for i in 0..109usize {
+        if fat_sec_ids.len() >= num_fat_sectors as usize {
+            break;
+        }
+        let base = 76 + i * 4;
+        let sid = u32::from_le_bytes([hdr[base], hdr[base + 1], hdr[base + 2], hdr[base + 3]]);
+        if sid <= OLE_MAX_REGULAR_SEC {
+            max_allocated_sec = max_allocated_sec.max(sid);
+            fat_sec_ids.push(sid);
+        }
+    }
+
+    let mut difat_sid = first_difat_sec;
+    let mut difat_hops = 0u32;
+    let entries_per_difat = ((sector_size / 4) - 1) as usize;
+    let mut sec_buf = vec![0u8; sector_size as usize];
+
+    while difat_sid <= OLE_MAX_REGULAR_SEC
+        && difat_hops < num_difat_sectors.min(64)
+        && fat_sec_ids.len() < num_fat_sectors as usize
+    {
+        max_allocated_sec = max_allocated_sec.max(difat_sid);
+        let off = (u64::from(difat_sid) + 1).saturating_mul(sector_size);
+        if !cursor.read_exact_rel(off, &mut sec_buf)? {
+            break;
+        }
+        for i in 0..entries_per_difat {
+            if fat_sec_ids.len() >= num_fat_sectors as usize {
+                break;
+            }
+            let base = i * 4;
+            let sid = u32::from_le_bytes([
+                sec_buf[base],
+                sec_buf[base + 1],
+                sec_buf[base + 2],
+                sec_buf[base + 3],
+            ]);
+            if sid <= OLE_MAX_REGULAR_SEC {
+                max_allocated_sec = max_allocated_sec.max(sid);
+                fat_sec_ids.push(sid);
+            }
+        }
+        let next_base = entries_per_difat * 4;
+        difat_sid = u32::from_le_bytes([
+            sec_buf[next_base],
+            sec_buf[next_base + 1],
+            sec_buf[next_base + 2],
+            sec_buf[next_base + 3],
+        ]);
+        difat_hops += 1;
+    }
+
+    if fat_sec_ids.is_empty() {
+        return Ok(ValidationOutcome::RejectFalsePositive);
+    }
+
+    // Walk FAT sectors to find highest allocated sector ID and look up next directory sectors
+    let entries_per_fat = (sector_size / 4) as u32;
+    let mut truncated_reading_fat = false;
+    let mut first_fat_map: Vec<u32> = Vec::new();
+
+    for (fat_idx, &fat_sid) in fat_sec_ids.iter().enumerate() {
+        let fat_off = (u64::from(fat_sid) + 1).saturating_mul(sector_size);
+        if !cursor.read_exact_rel(fat_off, &mut sec_buf)? {
+            truncated_reading_fat = true;
+            break;
+        }
+        for slot in 0..entries_per_fat {
+            let b = (slot as usize) * 4;
+            let val =
+                u32::from_le_bytes([sec_buf[b], sec_buf[b + 1], sec_buf[b + 2], sec_buf[b + 3]]);
+            if fat_idx == 0 {
+                first_fat_map.push(val);
+            }
+            if val != OLE_FREESECT {
+                let represented_sid = (fat_idx as u32)
+                    .saturating_mul(entries_per_fat)
+                    .saturating_add(slot);
+                max_allocated_sec = max_allocated_sec.max(represented_sid);
+                if val <= OLE_MAX_REGULAR_SEC {
+                    max_allocated_sec = max_allocated_sec.max(val);
+                }
+            }
+        }
+    }
+
+    // Inspect directory sector chain (up to 16 sectors) to verify Hancom HWP v5 streams (`FileHeader`, `DocInfo`/`BodyText`)
+    let mut saw_hwp_file_header = false;
+    let mut saw_hwp_body_or_docinfo = false;
+    let mut dir_sid = first_dir_sec;
+    let mut dir_hops = 0u32;
+
+    while dir_sid <= OLE_MAX_REGULAR_SEC && dir_hops < 16 {
+        let dir_off = (u64::from(dir_sid) + 1).saturating_mul(sector_size);
+        if !cursor.read_exact_rel(dir_off, &mut sec_buf)? {
+            break;
+        }
+        for entry_arr in sec_buf.as_chunks::<128>().0 {
+            let obj_type = entry_arr[66];
+            if !matches!(obj_type, 1 | 2 | 5) {
+                continue;
+            }
+            if let Some(name) = decode_ole_dir_entry_name(entry_arr) {
+                if name == "FileHeader" || name.contains("HwpSummaryInformation") {
+                    saw_hwp_file_header = true;
+                }
+                if matches!(
+                    name.as_str(),
+                    "BodyText" | "DocInfo" | "ViewText" | "PrvText" | "PrvImage"
+                ) {
+                    saw_hwp_body_or_docinfo = true;
+                }
+            }
+        }
+
+        dir_sid = match first_fat_map.get(dir_sid as usize).copied() {
+            Some(next) if next <= OLE_MAX_REGULAR_SEC && next != dir_sid => next,
+            _ => OLE_ENDOFCHAIN,
+        };
+        dir_hops += 1;
+    }
+
+    if !saw_hwp_file_header && !saw_hwp_body_or_docinfo {
+        return Ok(ValidationOutcome::RejectFalsePositive);
+    }
+
+    let expected_len = (u64::from(max_allocated_sec) + 2).saturating_mul(sector_size);
+    if truncated_reading_fat || expected_len > cursor.max_len() {
+        return Ok(ValidationOutcome::PartialTruncated {
+            file_type: CarvedFileType::Hwp,
+            carved_len: cursor.max_len(),
+            expected_len: expected_len.max(cursor.max_len().saturating_add(sector_size)),
+            reason: format!(
+                "HWP OLE2 container ({expected_len} bytes) exceeded max_carve_size or EOF"
+            ),
+        });
+    }
+
+    if saw_hwp_file_header && saw_hwp_body_or_docinfo {
+        Ok(ValidationOutcome::VerifiedFull {
+            file_type: CarvedFileType::Hwp,
+            carved_len: expected_len,
+        })
+    } else {
+        Ok(ValidationOutcome::CarvedConflict {
+            file_type: CarvedFileType::Hwp,
+            carved_len: expected_len,
+            reason: String::from(
+                "HWP OLE2 directory missing companion BodyText/DocInfo or FileHeader stream",
+            ),
+        })
+    }
+}
+
+// ============================================================================
+// 7. 7-Zip Archive (`37 7A BC AF 27 1C` + StartHeader CRC32 + NextHeader CRC32)
+// ============================================================================
+
+const SEVEN_ZIP_MAGIC: [u8; 6] = [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C];
+
+fn validate_7z(cursor: &mut BoundedStreamCursor<'_>) -> CoreResult<ValidationOutcome> {
+    let mut sig_hdr = [0u8; 32];
+    if !cursor.read_exact_rel(0, &mut sig_hdr)? || sig_hdr[0..6] != SEVEN_ZIP_MAGIC {
+        return Ok(ValidationOutcome::RejectFalsePositive);
+    }
+
+    let major_ver = sig_hdr[6];
+    let minor_ver = sig_hdr[7];
+    if major_ver != 0 || minor_ver > 16 {
+        return Ok(ValidationOutcome::RejectFalsePositive);
+    }
+
+    let start_header_crc = u32::from_le_bytes([sig_hdr[8], sig_hdr[9], sig_hdr[10], sig_hdr[11]]);
+    let mut start_crc_hasher = Crc32Hasher::new();
+    start_crc_hasher.update(&sig_hdr[12..32]);
+    if start_crc_hasher.finalize() != start_header_crc {
+        // Random 6-byte magic collision in raw disk sectors -> reject cleanly
+        return Ok(ValidationOutcome::RejectFalsePositive);
+    }
+
+    let next_header_offset = u64::from_le_bytes([
+        sig_hdr[12],
+        sig_hdr[13],
+        sig_hdr[14],
+        sig_hdr[15],
+        sig_hdr[16],
+        sig_hdr[17],
+        sig_hdr[18],
+        sig_hdr[19],
+    ]);
+    let next_header_size = u64::from_le_bytes([
+        sig_hdr[20],
+        sig_hdr[21],
+        sig_hdr[22],
+        sig_hdr[23],
+        sig_hdr[24],
+        sig_hdr[25],
+        sig_hdr[26],
+        sig_hdr[27],
+    ]);
+    let next_header_crc = u32::from_le_bytes([sig_hdr[28], sig_hdr[29], sig_hdr[30], sig_hdr[31]]);
+
+    if next_header_size == 0 && next_header_offset > 0 {
+        return Ok(ValidationOutcome::RejectFalsePositive);
+    }
+
+    let Some(next_hdr_pos) = 32u64.checked_add(next_header_offset) else {
+        return Ok(ValidationOutcome::RejectFalsePositive);
+    };
+    let Some(total_len) = next_hdr_pos.checked_add(next_header_size) else {
+        return Ok(ValidationOutcome::RejectFalsePositive);
+    };
+
+    if total_len > cursor.max_len() {
+        return Ok(ValidationOutcome::PartialTruncated {
+            file_type: CarvedFileType::SevenZip,
+            carved_len: cursor.max_len(),
+            expected_len: total_len,
+            reason: format!("7z archive ({total_len} bytes) exceeded max_carve_size or EOF"),
+        });
+    }
+
+    let mut next_crc_hasher = Crc32Hasher::new();
+    if !cursor.update_crc32_range(next_hdr_pos, next_header_size, &mut next_crc_hasher)? {
+        return Ok(ValidationOutcome::PartialTruncated {
+            file_type: CarvedFileType::SevenZip,
+            carved_len: cursor.max_len(),
+            expected_len: total_len,
+            reason: String::from("7z truncated reading trailing NextHeader metadata"),
+        });
+    }
+
+    let actual_next_crc = next_crc_hasher.finalize();
+    if actual_next_crc == next_header_crc {
+        Ok(ValidationOutcome::VerifiedFull {
+            file_type: CarvedFileType::SevenZip,
+            carved_len: total_len,
+        })
+    } else {
+        Ok(ValidationOutcome::CarvedConflict {
+            file_type: CarvedFileType::SevenZip,
+            carved_len: total_len,
+            reason: format!(
+                "7z NextHeader CRC32 mismatch (stored=0x{next_header_crc:08X}, computed=0x{actual_next_crc:08X})"
             ),
         })
     }

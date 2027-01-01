@@ -465,5 +465,49 @@ fn end_to_end_acquire_scan_recover_exports_and_verify_audit_tamper_detection() -
         "expected non-zero exit code on tail-truncated audit log"
     );
 
+    // (D) Auto-generated Ed25519 signature + `.pubkey.hex` sidecar + Court HTML Certificate exist & verify!
+    let cert_html_path = recover_dir.join("evidence_certificate.html");
+    assert!(cert_html_path.is_file());
+    let cert_html = fs::read_to_string(&cert_html_path)?;
+    assert!(cert_html.contains("디지털 증거 복구 및 해시 무결성 확인서"));
+    assert!(cert_html.contains(LEGAL_DISCLAIMER));
+
+    let pubkey_hex = fs::read_to_string(recover_dir.join("recover.manifest.json.pubkey.hex"))?;
+    let ok_with_pk = Command::new(cli_exe)
+        .args([
+            "verify-audit",
+            "--audit-log",
+            &recover_audit_path.display().to_string(),
+            "--manifest",
+            &recover_manifest_path.display().to_string(),
+            "--pubkey",
+            pubkey_hex.trim(),
+        ])
+        .output()?;
+    assert!(ok_with_pk.status.success());
+
+    // (E) 1-byte tampering of an actual recovered evidence file on disk (`files/ART-...`) -> Non-zero exit code!
+    let active_on_disk = r_active
+        .recovered_local_path
+        .as_deref()
+        .ok_or("missing recovered_local_path")?;
+    let mut disk_bytes = fs::read(active_on_disk)?;
+    disk_bytes[0] ^= 0xFF;
+    fs::write(active_on_disk, &disk_bytes)?;
+
+    let tampered_file_out = Command::new(cli_exe)
+        .args([
+            "verify-audit",
+            "--audit-log",
+            &recover_audit_path.display().to_string(),
+            "--manifest",
+            &recover_manifest_path.display().to_string(),
+        ])
+        .output()?;
+    assert!(
+        !tampered_file_out.status.success(),
+        "expected non-zero exit code when a sealed recovered file on disk is modified by 1 byte"
+    );
+
     Ok(())
 }

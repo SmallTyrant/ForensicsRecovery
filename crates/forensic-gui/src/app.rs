@@ -16,8 +16,9 @@ use forensic_core::RecoveryStatus;
 
 use crate::i18n::{ui_text, GuiSettings, HelpId, UiLanguage};
 use crate::quick_recovery::{
-    check_quick_output_dir_conflict, QuickDeletedItem, QuickDiskChoice, QuickItemRecoveryResult,
-    QuickSourceKind, QuickVerifyStatus,
+    check_quick_output_dir_conflict, read_quick_item_preview, QuickDeletedItem, QuickDiskChoice,
+    QuickItemRecoveryResult, QuickPreviewData, QuickRecoverOptions, QuickSourceKind,
+    QuickSurvivalHint, QuickVerifyStatus,
 };
 use crate::theme::{
     apply_language_fonts, configure_cjk_fonts_and_light_theme, format_human_bytes, status_badge,
@@ -71,6 +72,11 @@ enum ArtifactFilter {
     FailedOrTrimmed,
 }
 
+struct ActivePreviewModal {
+    data: QuickPreviewData,
+    texture: Option<egui::TextureHandle>,
+}
+
 pub struct ForensicGuiApp {
     screen: ActiveScreen,
     settings: GuiSettings,
@@ -98,6 +104,9 @@ pub struct ForensicGuiApp {
     quick_has_scanned: bool,
     quick_search: String,
     quick_output_dir: String,
+    quick_preserve_folders: bool,
+    quick_export_certificate: bool,
+    active_preview: Option<ActivePreviewModal>,
     quick_rx: Option<Receiver<QuickWorkerEvent>>,
 
     recover_input: String,
@@ -177,6 +186,9 @@ impl ForensicGuiApp {
             quick_has_scanned: false,
             quick_search: String::new(),
             quick_output_dir: String::new(),
+            quick_preserve_folders: false,
+            quick_export_certificate: true,
+            active_preview: None,
             quick_rx: None,
 
             recover_input: String::new(),
@@ -235,12 +247,15 @@ impl ForensicGuiApp {
         let (tx, rx) = mpsc::channel();
         let repaint_ctx = ctx.clone();
         let job_lang = self.lang();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_worker = Arc::clone(&cancel);
         self.running_job_label = Some(String::from(label));
         self.job_started_at = Some(Instant::now());
-        self.job_cancel_flag = Some(Arc::new(AtomicBool::new(false)));
+        self.job_cancel_flag = Some(cancel);
         self.worker_rx = Some(rx);
 
         thread::spawn(move || {
+            let _cancel_guard = forensic_core::install_thread_cancel_flag(cancel_worker);
             let outcome = execute_gui_job(request, job_lang);
             let _ = tx.send(outcome);
             repaint_ctx.request_repaint();
@@ -305,12 +320,46 @@ impl ForensicGuiApp {
         });
     }
 
+    fn open_item_preview_modal(&mut self, ctx: &egui::Context, item: &QuickDeletedItem) {
+        match read_quick_item_preview(item) {
+            Ok(data) => {
+                let texture = data.decoded_rgba_thumb.as_ref().map(|(w, h, rgba)| {
+                    let color_img =
+                        egui::ColorImage::from_rgba_unmultiplied([*w as usize, *h as usize], rgba);
+                    ctx.load_texture(
+                        format!("quick_preview_{}", item.item_key),
+                        color_img,
+                        egui::TextureOptions::LINEAR,
+                    )
+                });
+                self.active_preview = Some(ActivePreviewModal { data, texture });
+            }
+            Err(err) => {
+                self.active_preview = Some(ActivePreviewModal {
+                    data: QuickPreviewData {
+                        file_name: item.file_name.clone(),
+                        original_path: item.original_path.clone(),
+                        total_size_bytes: item.size_bytes,
+                        sampled_bytes: 0,
+                        survival_hint: QuickSurvivalHint::ZeroedOrLost,
+                        magic_summary: format!("Preview error: {err}"),
+                        hex_dump: String::from("(unable to read source preview bytes)"),
+                        text_preview: None,
+                        decoded_rgba_thumb: None,
+                    },
+                    texture: None,
+                });
+            }
+        }
+    }
+
     fn spawn_quick_recover(
         &mut self,
         ctx: &egui::Context,
         label: &str,
         items: Vec<QuickDeletedItem>,
         output_dir: PathBuf,
+        options: QuickRecoverOptions,
     ) {
         if self.worker_rx.is_some() || self.quick_rx.is_some() {
             return;
@@ -328,6 +377,7 @@ impl ForensicGuiApp {
             let ev = run_quick_recover_selected(
                 items,
                 output_dir,
+                options,
                 job_lang,
                 Some(cancel_worker.as_ref()),
             );
@@ -1443,17 +1493,54 @@ impl ForensicGuiApp {
                     ui.label(RichText::new(t.quick_empty_hint).color(TEXT_MUTED));
                 } else if self.quick_deleted_items.is_empty() {
                     ui.label(RichText::new(t.quick_no_deleted).color(TEXT_MUTED));
+                    ui.add_space(6.0);
+                    let jump_btn = egui::Button::new(
+                        RichText::new(t.quick_btn_jump_forensic_carve)
+                            .size(13.2)
+                            .strong()
+                            .color(ACCENT_BLUE_HOVER),
+                    )
+                    .wrap_mode(egui::TextWrapMode::Extend)
+                    .min_size(egui::vec2(320.0, 34.0))
+                    .fill(ACCENT_BLUE_LIGHT)
+                    .stroke(Stroke::new(1.2_f32, ACCENT_BLUE))
+                    .corner_radius(CornerRadius::same(7));
+                    if ui.add(jump_btn).clicked() {
+                        if let Some(ref src) = self.quick_selected_source {
+                            self.recover_input = match src {
+                                QuickSourceKind::ImageFile { path } => path.display().to_string(),
+                                QuickSourceKind::PhysicalDisk { device_path } => {
+                                    device_path.clone()
+                                }
+                                QuickSourceKind::LogicalDrive { volume_path, .. } => {
+                                    volume_path.clone()
+                                }
+                            };
+                        }
+                        self.recover_carve = true;
+                        self.recover_carve_full_disk = true;
+                        self.recover_sub_mode = RecoverSubMode::Forensic;
+                    }
                 } else {
                     let q = self.quick_search.trim().to_lowercase();
                     let active_flt = self.quick_entry_filter;
-                    let col_chk_w = 34.0;
-                    let col_verify_w = 136.0;
-                    let col_name_w = 240.0;
-                    let col_size_w = 84.0;
-                    let col_time_w = 165.0;
+                    let col_chk_w = 30.0;
+                    let col_verify_w = 126.0;
+                    let col_survival_w = 78.0;
+                    let col_preview_w = 66.0;
+                    let col_name_w = 215.0;
+                    let col_size_w = 78.0;
+                    let col_time_w = 152.0;
                     let col_path_w = (ui.available_width()
-                        - (col_chk_w + col_verify_w + col_name_w + col_size_w + col_time_w + 80.0))
-                        .max(240.0);
+                        - (col_chk_w
+                            + col_verify_w
+                            + col_survival_w
+                            + col_preview_w
+                            + col_name_w
+                            + col_size_w
+                            + col_time_w
+                            + 96.0))
+                        .max(175.0);
 
                     // Fixed-width header bar (always visible above scroll area)
                     Frame::NONE
@@ -1465,7 +1552,7 @@ impl ForensicGuiApp {
                                 egui::vec2(ui.available_width(), 22.0),
                                 Layout::left_to_right(Align::Center),
                                 |ui| {
-                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                    ui.spacing_mut().item_spacing.x = 8.0;
                                     ui.add_sized(
                                         egui::vec2(col_chk_w, 20.0),
                                         egui::Label::new(
@@ -1476,6 +1563,24 @@ impl ForensicGuiApp {
                                         egui::vec2(col_verify_w, 20.0),
                                         egui::Label::new(
                                             RichText::new(t.quick_col_verify)
+                                                .strong()
+                                                .color(TEXT_PRIMARY),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.add_sized(
+                                        egui::vec2(col_survival_w, 20.0),
+                                        egui::Label::new(
+                                            RichText::new(t.quick_col_survival)
+                                                .strong()
+                                                .color(TEXT_PRIMARY),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.add_sized(
+                                        egui::vec2(col_preview_w, 20.0),
+                                        egui::Label::new(
+                                            RichText::new(t.quick_btn_preview)
                                                 .strong()
                                                 .color(TEXT_PRIMARY),
                                         )
@@ -1529,9 +1634,10 @@ impl ForensicGuiApp {
                     } else {
                         0.0
                     };
-                    let reserved_bottom = (if has_outcome { 195.0 } else { 118.0 }) + extra_err;
+                    let reserved_bottom = (if has_outcome { 223.0 } else { 146.0 }) + extra_err;
                     let list_height = (ui.available_height() - reserved_bottom).max(110.0);
                     let results_map = &self.quick_item_results;
+                    let mut preview_candidate: Option<QuickDeletedItem> = None;
 
                     egui::ScrollArea::vertical()
                         .id_salt("quick_deleted_files_scroll")
@@ -1637,6 +1743,18 @@ impl ForensicGuiApp {
                                         }
                                     };
 
+                                let (surv_txt, surv_bg, surv_fg) = match item.survival_hint {
+                                    QuickSurvivalHint::High => {
+                                        (t.quick_survival_high, BADGE_GREEN_BG, BADGE_GREEN_FG)
+                                    }
+                                    QuickSurvivalHint::SuspectOverwrite => {
+                                        (t.quick_survival_suspect, BADGE_AMBER_BG, BADGE_AMBER_FG)
+                                    }
+                                    QuickSurvivalHint::ZeroedOrLost => {
+                                        (t.quick_survival_lost, BADGE_RED_BG, BADGE_RED_FG)
+                                    }
+                                };
+
                                 Frame::NONE
                                     .fill(row_bg)
                                     .inner_margin(Margin::symmetric(8, 4))
@@ -1645,7 +1763,7 @@ impl ForensicGuiApp {
                                             egui::vec2(ui.available_width(), 24.0),
                                             Layout::left_to_right(Align::Center),
                                             |ui| {
-                                                ui.spacing_mut().item_spacing.x = 10.0;
+                                                ui.spacing_mut().item_spacing.x = 8.0;
                                                 ui.allocate_ui_with_layout(
                                                     egui::vec2(col_chk_w, 22.0),
                                                     Layout::centered_and_justified(
@@ -1667,7 +1785,7 @@ impl ForensicGuiApp {
                                                             .show(ui, |ui| {
                                                                 ui.label(
                                                                     RichText::new(badge_text)
-                                                                        .size(11.8)
+                                                                        .size(11.6)
                                                                         .strong()
                                                                         .color(badge_fg),
                                                                 );
@@ -1676,6 +1794,39 @@ impl ForensicGuiApp {
                                                         badge_resp.on_hover_text(&badge_tooltip);
                                                     },
                                                 );
+
+                                                ui.allocate_ui_with_layout(
+                                                    egui::vec2(col_survival_w, 22.0),
+                                                    Layout::left_to_right(Align::Center),
+                                                    |ui| {
+                                                        Frame::NONE
+                                                            .fill(surv_bg)
+                                                            .corner_radius(CornerRadius::same(6))
+                                                            .inner_margin(Margin::symmetric(6, 2))
+                                                            .show(ui, |ui| {
+                                                                ui.label(
+                                                                    RichText::new(surv_txt)
+                                                                        .size(11.2)
+                                                                        .strong()
+                                                                        .color(surv_fg),
+                                                                );
+                                                            });
+                                                    },
+                                                );
+
+                                                let pbtn = egui::Button::new(
+                                                    RichText::new(t.quick_btn_preview)
+                                                        .size(11.5)
+                                                        .color(ACCENT_BLUE_HOVER),
+                                                )
+                                                .wrap_mode(egui::TextWrapMode::Extend)
+                                                .min_size(egui::vec2(col_preview_w, 22.0))
+                                                .fill(ACCENT_BLUE_LIGHT)
+                                                .stroke(Stroke::new(1.0_f32, ACCENT_BLUE))
+                                                .corner_radius(CornerRadius::same(5));
+                                                if ui.add_enabled(!busy, pbtn).clicked() {
+                                                    preview_candidate = Some(item.clone());
+                                                }
 
                                                 ui.add_sized(
                                                     egui::vec2(col_name_w, 22.0),
@@ -1704,7 +1855,7 @@ impl ForensicGuiApp {
                                                     egui::Label::new(
                                                         RichText::new(&time_display)
                                                             .monospace()
-                                                            .size(12.2)
+                                                            .size(12.0)
                                                             .color(TEXT_PRIMARY),
                                                     )
                                                     .truncate(),
@@ -1714,7 +1865,7 @@ impl ForensicGuiApp {
                                                     egui::vec2(col_path_w, 22.0),
                                                     egui::Label::new(
                                                         RichText::new(&item.original_path)
-                                                            .size(12.5)
+                                                            .size(12.2)
                                                             .color(TEXT_MUTED),
                                                     )
                                                     .truncate(),
@@ -1725,6 +1876,10 @@ impl ForensicGuiApp {
                                     });
                             }
                         });
+
+                    if let Some(ref item_to_preview) = preview_candidate {
+                        self.open_item_preview_modal(ctx, item_to_preview);
+                    }
                 }
 
                 ui.add_space(8.0);
@@ -1797,7 +1952,20 @@ impl ForensicGuiApp {
                     ui.add_space(4.0);
                 }
 
-                ui.add_space(6.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 24.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 16.0;
+                        ui.checkbox(
+                            &mut self.quick_preserve_folders,
+                            t.quick_chk_preserve_folders,
+                        );
+                        ui.checkbox(&mut self.quick_export_certificate, t.quick_chk_court_cert);
+                    },
+                );
+
+                ui.add_space(4.0);
                 let ready = selected_count > 0
                     && !self.quick_output_dir.trim().is_empty()
                     && live_conflict.is_none();
@@ -1824,11 +1992,18 @@ impl ForensicGuiApp {
                         if ui.add_enabled(ready && !busy, btn).clicked() {
                             let items_clone = self.quick_deleted_items.clone();
                             let out_dir = PathBuf::from(self.quick_output_dir.trim());
+                            let opts = QuickRecoverOptions {
+                                preserve_folder_structure: self.quick_preserve_folders,
+                                export_court_certificate: self.quick_export_certificate,
+                                case_id: self.case_id.clone(),
+                                operator: self.operator.clone(),
+                            };
                             self.spawn_quick_recover(
                                 ctx,
                                 t.quick_progress_recover,
                                 items_clone,
                                 out_dir,
+                                opts,
                             );
                         }
                     },
@@ -2821,5 +2996,186 @@ impl eframe::App for ForensicGuiApp {
         });
 
         self.render_help_modal(ctx);
+        self.render_preview_modal(ctx);
+    }
+}
+
+impl ForensicGuiApp {
+    /// Renders the fixed-width Pre-Recovery Live Preview Modal (image thumbnail, text snippet, and 256B Hex+ASCII dump).
+    fn render_preview_modal(&mut self, ctx: &egui::Context) {
+        let Some(ref modal) = self.active_preview else {
+            return;
+        };
+
+        let t = ui_text(self.lang());
+        let mut close_clicked = false;
+        const PREVIEW_MODAL_WIDTH: f32 = 640.0;
+
+        let (surv_txt, surv_bg, surv_fg) = match modal.data.survival_hint {
+            QuickSurvivalHint::High => (t.quick_survival_high, BADGE_GREEN_BG, BADGE_GREEN_FG),
+            QuickSurvivalHint::SuspectOverwrite => {
+                (t.quick_survival_suspect, BADGE_AMBER_BG, BADGE_AMBER_FG)
+            }
+            QuickSurvivalHint::ZeroedOrLost => (t.quick_survival_lost, BADGE_RED_BG, BADGE_RED_FG),
+        };
+
+        egui::Window::new(format!(
+            "🔍 {} — {}",
+            t.preview_modal_title, modal.data.file_name
+        ))
+        .id(Id::new("quick_live_preview_modal_window"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .min_width(PREVIEW_MODAL_WIDTH)
+        .max_width(PREVIEW_MODAL_WIDTH)
+        .show(ctx, |ui| {
+            ui.set_width(PREVIEW_MODAL_WIDTH);
+
+            Frame::NONE
+                .fill(Color32::from_rgb(248, 250, 252))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(10))
+                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                .show(ui, |ui| {
+                    ui.set_width(PREVIEW_MODAL_WIDTH - 24.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(PREVIEW_MODAL_WIDTH - 24.0, 24.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            Frame::NONE
+                                .fill(surv_bg)
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(Margin::symmetric(8, 2))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(surv_txt).size(12.0).strong().color(surv_fg),
+                                    );
+                                });
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} ({}, sampled {} B)",
+                                    modal.data.file_name,
+                                    format_human_bytes(modal.data.total_size_bytes),
+                                    modal.data.sampled_bytes
+                                ))
+                                .strong()
+                                .color(TEXT_PRIMARY),
+                            );
+                        },
+                    );
+                    ui.label(
+                        RichText::new(&modal.data.original_path)
+                            .size(11.8)
+                            .monospace()
+                            .color(TEXT_MUTED),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "{} {}",
+                            t.preview_lbl_magic, modal.data.magic_summary
+                        ))
+                        .size(12.2)
+                        .strong()
+                        .color(ACCENT_BLUE_HOVER),
+                    );
+                });
+
+            if let Some(ref tex) = modal.texture {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(t.preview_lbl_image)
+                        .size(13.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                Frame::NONE
+                    .fill(Color32::WHITE)
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(8))
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .show(ui, |ui| {
+                        ui.add(egui::Image::new(tex).max_size(egui::vec2(360.0, 200.0)));
+                    });
+            }
+
+            if let Some(ref text_snippet) = modal.data.text_preview {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(t.preview_lbl_text)
+                        .size(13.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                Frame::NONE
+                    .fill(Color32::WHITE)
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::same(8))
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .show(ui, |ui| {
+                        ui.set_width(PREVIEW_MODAL_WIDTH - 20.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("preview_text_snippet_scroll")
+                            .max_height(120.0)
+                            .show(ui, |ui| {
+                                ui.monospace(text_snippet);
+                            });
+                    });
+            }
+
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(t.preview_lbl_hex)
+                    .size(13.0)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
+            Frame::NONE
+                .fill(Color32::from_rgb(241, 245, 249))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::same(8))
+                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                .show(ui, |ui| {
+                    ui.set_width(PREVIEW_MODAL_WIDTH - 20.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("preview_hex_dump_scroll")
+                        .max_height(145.0)
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(&modal.data.hex_dump)
+                                    .monospace()
+                                    .size(11.4)
+                                    .color(TEXT_PRIMARY),
+                            );
+                        });
+                });
+
+            ui.add_space(10.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(PREVIEW_MODAL_WIDTH, 34.0),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    let close_btn = egui::Button::new(
+                        RichText::new(t.help_btn_close)
+                            .size(13.5)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .wrap_mode(egui::TextWrapMode::Extend)
+                    .min_size(egui::vec2(96.0, 32.0))
+                    .fill(ACCENT_BLUE)
+                    .corner_radius(CornerRadius::same(7));
+
+                    if ui.add(close_btn).clicked() {
+                        close_clicked = true;
+                    }
+                },
+            );
+        });
+
+        if close_clicked {
+            self.active_preview = None;
+        }
     }
 }

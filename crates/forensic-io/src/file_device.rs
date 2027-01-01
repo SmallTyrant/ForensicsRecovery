@@ -175,3 +175,193 @@ impl BlockDevice for FileBlockDevice {
         }
     }
 }
+
+struct SplitSegment {
+    logical_start: u64,
+    len: u64,
+    dev: FileBlockDevice,
+}
+
+/// Read-only [`BlockDevice`] concatenating split RAW image segments (`.001`, `.002`, `.003`... or `.000`, `.001`...).
+pub struct MultiSegmentFileDevice {
+    segments: Vec<SplitSegment>,
+    device_id: String,
+    total_size_bytes: u64,
+    sector_size: u32,
+}
+
+impl MultiSegmentFileDevice {
+    /// Checks whether `path` ends with `.001` or `.000` AND has at least one subsequent segment (`.002` or `.001`).
+    pub fn is_split_raw_first_segment(path: &Path) -> bool {
+        Self::discover_split_paths(path).len() > 1
+    }
+
+    /// Discovers contiguous numeric split segments (`.001`, `.002`, ... or `.000`, `.001`, ...) starting at `first_path`.
+    pub fn discover_split_paths(first_path: &Path) -> Vec<PathBuf> {
+        let Some(ext) = first_path.extension().and_then(|e| e.to_str()) else {
+            return vec![first_path.to_path_buf()];
+        };
+        if ext.len() != 3 || !ext.bytes().all(|b| b.is_ascii_digit()) {
+            return vec![first_path.to_path_buf()];
+        }
+        let Ok(start_idx) = ext.parse::<usize>() else {
+            return vec![first_path.to_path_buf()];
+        };
+        if start_idx > 1 {
+            return vec![first_path.to_path_buf()];
+        }
+
+        let base = first_path.with_extension("");
+        let mut paths = vec![first_path.to_path_buf()];
+        for idx in (start_idx + 1)..=9999 {
+            let mut os = base.as_os_str().to_os_string();
+            os.push(format!(".{idx:03}"));
+            let candidate = PathBuf::from(os);
+            if candidate.is_file() {
+                paths.push(candidate);
+            } else {
+                break;
+            }
+        }
+        paths
+    }
+
+    /// Opens all contiguous split segments starting at `first_path` strictly read-only.
+    pub fn open(first_path: &Path) -> CoreResult<Self> {
+        let paths = Self::discover_split_paths(first_path);
+        let mut segments = Vec::with_capacity(paths.len());
+        let mut logical_cursor = 0u64;
+
+        for p in &paths {
+            let dev = FileBlockDevice::open(p)?;
+            let len = dev.size_bytes();
+            segments.push(SplitSegment {
+                logical_start: logical_cursor,
+                len,
+                dev,
+            });
+            logical_cursor = logical_cursor.saturating_add(len);
+        }
+
+        let device_id = segments
+            .first()
+            .map(|s| s.dev.device_id().to_string())
+            .unwrap_or_else(|| first_path.display().to_string());
+
+        Ok(Self {
+            segments,
+            device_id,
+            total_size_bytes: logical_cursor,
+            sector_size: DEFAULT_FILE_SECTOR_SIZE,
+        })
+    }
+}
+
+impl BlockDevice for MultiSegmentFileDevice {
+    fn size_bytes(&self) -> u64 {
+        self.total_size_bytes
+    }
+
+    fn sector_size(&self) -> u32 {
+        self.sector_size
+    }
+
+    fn device_id(&self) -> &str {
+        &self.device_id
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> CoreResult<ReadStatus> {
+        if offset >= self.total_size_bytes {
+            return Ok(ReadStatus::Eof);
+        }
+        if buf.is_empty() {
+            return Ok(ReadStatus::Full);
+        }
+
+        let max_avail = (self.total_size_bytes - offset).min(buf.len() as u64) as usize;
+        let mut copied = 0usize;
+
+        while copied < max_avail {
+            let cur_off = offset + copied as u64;
+            let Some(seg) = self.segments.iter().find(|s| {
+                s.len > 0 && cur_off >= s.logical_start && cur_off < s.logical_start + s.len
+            }) else {
+                break;
+            };
+
+            let in_seg_off = cur_off - seg.logical_start;
+            let can_take = ((seg.len - in_seg_off) as usize).min(max_avail - copied);
+            match seg
+                .dev
+                .read_at(in_seg_off, &mut buf[copied..copied + can_take])?
+            {
+                ReadStatus::Full => {
+                    copied += can_take;
+                }
+                ReadStatus::Partial { bytes_read } => {
+                    copied += bytes_read;
+                    if bytes_read < can_take {
+                        break;
+                    }
+                }
+                ReadStatus::Eof => break,
+                ReadStatus::BadSector {
+                    readable_bytes,
+                    bad_ranges,
+                } => {
+                    let shifted = bad_ranges
+                        .into_iter()
+                        .map(|r| {
+                            forensic_core::ByteRange::new(
+                                seg.logical_start.saturating_add(r.offset),
+                                r.len,
+                            )
+                        })
+                        .collect();
+                    return Ok(ReadStatus::BadSector {
+                        readable_bytes: copied + readable_bytes,
+                        bad_ranges: shifted,
+                    });
+                }
+            }
+        }
+
+        if copied == 0 {
+            Ok(ReadStatus::Eof)
+        } else if copied == buf.len() {
+            Ok(ReadStatus::Full)
+        } else {
+            Ok(ReadStatus::Partial { bytes_read: copied })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn multi_segment_file_device_concatenates_001_002_003_seamlessly(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let p1 = tmp.path().join("case.dd.001");
+        let p2 = tmp.path().join("case.dd.002");
+        let p3 = tmp.path().join("case.dd.003");
+        std::fs::write(&p1, vec![0x11u8; 1024])?;
+        std::fs::write(&p2, vec![0x22u8; 1024])?;
+        std::fs::write(&p3, vec![0x33u8; 512])?;
+
+        assert!(MultiSegmentFileDevice::is_split_raw_first_segment(&p1));
+        let dev = MultiSegmentFileDevice::open(&p1)?;
+        assert_eq!(dev.size_bytes(), 2560);
+
+        let mut cross = vec![0u8; 1200];
+        assert_eq!(dev.read_at(900, &mut cross)?, ReadStatus::Full);
+        assert!(cross[..124].iter().all(|&b| b == 0x11));
+        assert!(cross[124..1148].iter().all(|&b| b == 0x22));
+        assert!(cross[1148..1200].iter().all(|&b| b == 0x33));
+        Ok(())
+    }
+}

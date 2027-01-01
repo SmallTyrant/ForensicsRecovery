@@ -4,6 +4,7 @@
 //! and path-traversal-proof output filename sanitization for the Forensic Data Recovery Suite.
 
 pub mod artifact;
+pub mod cancel;
 pub mod device;
 pub mod error;
 pub mod fs;
@@ -11,6 +12,10 @@ pub mod path_safety;
 pub mod status;
 
 pub use artifact::{ArtifactRecord, ArtifactRecordInit};
+pub use cancel::{
+    check_io_interrupted, current_cancel_flag, install_thread_cancel_flag, is_thread_cancelled,
+    ThreadCancelGuard,
+};
 pub use device::{BlockDevice, ByteRange, PhysicalExtent, ReadStatus};
 pub use error::{CoreResult, ForensicError};
 pub use fs::{

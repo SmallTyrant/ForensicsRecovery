@@ -22,10 +22,10 @@
 
 | 구분 | 일반 복구 모드 (Standard Recovery) | 포렌식 복구 모드 (Forensic Recovery) |
 | :--- | :--- | :--- |
-| **추천 용도** | 개인 PC·USB에서 최근 지운 파일 몇 개를 빠르게 골라 복원 | 법적 증거 수집, 손상·포맷·MBR 파손 디스크 정밀 복구, 전체 파일 증적화 |
-| **동작 방식** | 드라이브/디스크 클릭 → 최근 삭제 파일 목록에서 체크박스 선택 복구 | `.dd`/`.img` 이미지 + `.mapfile.json` 연동 전체 파일 시스템 복구 + 비할당 영역 카빙 |
-| **저장되는 파일명** | 원래 파일명 그대로 저장 (`계약서.pdf`, 충돌 시 `계약서 (1).pdf`) | `files/ART-000001__계약서.pdf` (고유 식별자 + 경로 안전화) |
-| **증적/무결성 산출물** | 없음 (간편 복원 전용) | `artifacts.csv` / `.jsonl` / `.sqlite`, `recover.audit.jsonl`, `recover.manifest.json` |
+| **추천 용도** | 개인 PC·USB·전체 이미지(`.dd`/`.E01`/`.001`)에서 원하는 파일만 미리보고 골라 복원 | 법적 증거 수집, 손상·포맷·MBR 파손 디스크 정밀 복구, 전체 파일 증적화 |
+| **동작 방식** | 드라이브 클릭 또는 이미지 선택 → 생존 신호등·실시간 미리보기 확인 → 체크박스 선택 복구 | `.dd`/`.E01`/`.001` 이미지 + `.mapfile.json` 연동 전체 파일 시스템 복구 + 비할당 영역 카빙 |
+| **저장되는 파일명** | 원래 파일명 그대로 저장 (`[✓] 원래 폴더 구조 그대로 복원` 옵션 지원) | `files/ART-000001__계약서.pdf` (고유 식별자 + 경로 안전화) |
+| **증적/무결성 산출물** | 복구 직후 Read-back SHA-256 + 매직헤더 대조 및 인쇄용 `evidence_certificate.html` 생성 | `artifacts.csv`/`.jsonl`/`.sqlite`, `evidence_certificate.html`, `recover.audit.jsonl`, Ed25519 서명 `recover.manifest.json` |
 
 ---
 
@@ -43,10 +43,11 @@
    - 디스크에서 소음이 나거나 읽기 오류가 잦은 경우, 일반 복구로 디스크를 여러 번 탐색하면 고장이 더 진행될 수 있습니다. 물리적 손상이 의심되면 즉시 일반 복구를 중단하고 **[4. MBR/손상 디스크 이미징 후 복구](#4-mbr--파티션-테이블이-망가진-디스크-이미지-생성-및-파일-복구-가이드)** 절차를 따르세요.
 4. **SSD의 TRIM 기능으로 이미 `0x00` 초기화된 파일은 복구 불가**
    - 최근 삭제 목록에 파일 이름과 크기가 표시되더라도, SSD에서 삭제 후 OS가 **TRIM**을 실행한 파일은 실제 데이터 영역이 모두 `0x00`으로 비워져 있어 복구 후 열어도 빈 파일이거나 열리지 않을 수 있습니다.
-5. **덮어쓰기·단편화된 파일의 손상 가능성**
-   - 파일이 삭제된 뒤 해당 드라이브를 계속 사용했다면, 원래 데이터가 있던 공간에 새 파일이 덮어씌워져 복구된 이미지·문서·영상이 깨지거나 재생되지 않을 수 있습니다.
-6. **법적 증거 제출용 증적 파일 미생성**
-   - 일반 복구 모드는 엑셀 명세서(`artifacts.csv`), 감사 해시 체인(`.audit.jsonl`), 봉인 매니페스트(`.manifest.json`)를 생성하지 않으므로 공식 증적이 필요하면 반드시 **포렌식 복구 모드**를 사용하세요.
+5. **덮어쓰기·단편화된 파일의 손상 가능성 (생존 예측 신호등 & 매직헤더 자동 감지)**
+   - 파일이 삭제된 뒤 해당 드라이브를 계속 사용했다면 원래 클러스터에 새 파일이 덮어씌워졌을 수 있습니다.
+   - 본 도구는 스캔 단계에서 **생존 예측 신호등(`● 유망` / `▲ 주의` / `■ 소실/0`)**과 **복구 전 실시간 미리보기(이미지 썸네일 / 텍스트 / 256B Hex+ASCII 덤프)**를 제공하며, 복구 완료 후에도 확장자별 매직헤더(JPG/PNG/PDF/HWP/HWPX/DOCX/XLSX/7z/MP4/HEIC 등)를 자동 검사해 덮어쓰기가 의심되면 주황색(`⚠ 덮어쓰기/손상`)으로 경고합니다.
+6. **법적 증빙 확인서 생성 vs 전체 해시 체인 봉인**
+   - 일반 복구 모드에서도 `[✓] 법원·증빙용 해시 확인서(HTML/인쇄용) 함께 생성`을 켜면 참관인·수행자 서명란이 포함된 `evidence_certificate.html`을 즉시 발급할 수 있습니다. 다만 전체 디스크 아티팩트 전수 목록(`artifacts.csv`/`.sqlite`), 감사 해시 체인(`.audit.jsonl`), Ed25519 전자서명 매니페스트(`.manifest.json`)까지 모두 필요한 정식 사건에서는 **포렌식 복구 모드**를 사용하세요.
 7. **대용량 드라이브(파일 200만 개 초과) 상한 안내**
    - 무한 루프·메모리 고갈 방지를 위해 1회 스캔 상한이 200만 레코드로 설정되어 있으며, 상한에 근접하면 화면에 안내 문구가 표시됩니다.
 
@@ -60,25 +61,27 @@
    - 물리 디스크를 바로 분석하기보다 상단 **`디스크 이미징`** 메뉴에서 `.dd` 사본과 `.mapfile.json`을 먼저 생성합니다.
 2. **포렌식 복구 모드 실행**
    - `forensic-gui.exe` → 상단 **`파일 복구`** → 하위 메뉴 **`포렌식 복구 모드`** 클릭
-   - `1. 원본 이미지 파일`: 확보한 `.dd`/`.img` 파일 선택 (같은 폴더에 `.mapfile.json`이 있으면 자동 연결됨)
+   - `1. 원본 이미지 파일`: 확보한 `.dd`/`.img`/`.E01`/`.001` 파일 선택 (분할 이미지 `.001`이나 EnCase `.E01` 선택 시 `.002...` / `.E02...`가 자동 결합되며, 같은 폴더에 `.mapfile.json`이 있으면 자동 연결됨)
    - `2. 저장할 폴더`: 원본과 **다른 드라이브**의 빈 폴더 선택
    - 옵션 선택:
-     - **비할당 영역 정밀 카빙 포함**: 파일 시스템 이름표가 지워진 JPG/PNG/PDF/DOCX/XLSX/ZIP/MP4까지 추가 추출
-     - **복구 파일 명세서 자동 생성**: `artifacts.csv`(엑셀 호환), `artifacts.jsonl`, `artifacts.sqlite`, `recover.manifest.json` 생성
+     - **비할당 영역 정밀 카빙 포함**: 파일 시스템 이름표가 지워진 **JPG, PNG, HEIC(아이폰 사진), HWP/HWPX(한글 문서), PDF, DOCX, XLSX, ZIP, 7z, MP4**까지 2단계 정밀 카빙으로 추가 추출
+     - **복구 파일 명세서 자동 생성**: `artifacts.csv`(엑셀 호환), `artifacts.jsonl`, `artifacts.sqlite`, `evidence_certificate.html`(법원 제출 인쇄용 확인서), Ed25519 서명 `recover.manifest.json` 생성
    - **`▶ 복구 시작하기`** 클릭
 3. **생성되는 결과 폴더 구조**
    ```text
    D:\cases\CASE-001\recovered\
    ├── files\
-   │   ├── ART-000001__contract.pdf       # 고유 번호(ART-XXXXXX__) + 안전화된 원본 파일명
-   │   ├── ART-000002__photo.jpg
+   │   ├── ART-000001__contract.hwp       # 고유 번호(ART-XXXXXX__) + 안전화된 원본 파일명
+   │   ├── ART-000002__photo.heic
    │   └── ART-000003__carved_0x0001A000.jpg  # 비할당 영역 카빙 파일 (원본명 소실)
    ├── artifacts.csv                      # 엑셀용 전체 파일 명세서 (원본 경로·상태·복구율·해시)
    ├── artifacts.jsonl                    # JSON Lines 형식 명세서
    ├── artifacts.sqlite                   # SQLite DB 형식 명세서
+   ├── evidence_certificate.html          # A4 인쇄/PDF용 디지털 증거 복구 및 해시 무결성 확인서 (서명란 포함)
    ├── recovery_summary.txt               # 상태별 요약 보고서
    ├── recover.audit.jsonl                # SHA-256 해시 체인 감사 로그
-   └── recover.manifest.json              # 전체 파일 해시·감사 로그 봉인 매니페스트
+   ├── recover.manifest.json              # 전체 파일 해시·감사 로그 봉인 + Ed25519 전자서명 매니페스트
+   └── recover.manifest.json.pubkey.hex   # 매니페스트 검증용 64자리 Ed25519 공개키
    ```
 
 ### 3-2. 포렌식 복구 결과(`ART-XXXXXX__`)를 원래 파일명·폴더 구조로 복원하는 방법
@@ -311,14 +314,14 @@ forensic-cli verify-audit \
 
 ## 7. 아키텍처 (Cargo Workspace)
 
-- `crates/forensic-core`: 읽기 전용 `BlockDevice` / `FileSystemAdapter` trait, 7단계 `RecoveryStatus`, 결정론적 `ArtifactRecord`, 확장자 보존 경로 탈출 방지 `sanitize_output_filename`
-- `crates/forensic-audit`: Git 커밋 해시 주입, 실행 바이너리 SHA-256 캐싱, 실제 UTC 타임스탬프, Append-only JSONL 해시 체인 `AuditLogger`, 꼬리 절단 방지 `CaseManifest`, Ed25519 서명/검증
-- `crates/forensic-io`: 4096B `AlignedBuffer`, `FileBlockDevice`, `RawDiskDevice`(Windows/Linux/macOS, 배드섹터 섹터 단위 정밀 폴백 및 Windows 물리 디스크↔드라이브 역매핑 차단), `Mapfile`, 멀티패스 이미저(Final Verification Read Pass), Disk-to-Disk 클론 엔진
-- `crates/forensic-partition`: MBR/EBR(루프 차단), GPT + 백업 GPT CRC32 교차 검증 및 자동 복원, 1MB/512B VBR·슈퍼블록 헌터(FAT32/exFAT/NTFS/ext4 정밀 Sanity Check)
-- `crates/forensic-fs`: 순수 Rust FAT32(`FAT32_HI_CLUSTER_ZEROED` 보호 포함), exFAT(Allocation Bitmap 재할당 감지 포함), NTFS(`$MFT` Fixup Array 복원 및 Resident/Non-resident Runlist 디코딩), ext4(Extent Tree·Indirect 블록 포인터·삭제 아이노드 탐색) 어댑터, `Mapfile` 연동 복구 리더 및 선택적 FFI 확장 피처(`--features ewf,tsk`, 기본 비활성)
-- `crates/forensic-carver`: 2단계 병렬·스트리밍 카버(`rayon` + `aho-corasick`/`memchr`, EXIF 썸네일 조기 절단 방지 JPEG 파서, PNG, ZIP/DOCX/XLSX, PDF, MP4 검증기)
-- `crates/forensic-cli`: `clap` 기반 CLI 및 CSV / JSONL / SQLite(`rusqlite` `bundled`) 내보내기
-- `crates/forensic-gui`: 카드형 네이티브 데스크톱 GUI(`forensic-gui.exe`) — 일반 복구 / 포렌식 복구 하위 모드, 주요 버튼 오른쪽 끝 `[?]` 상세 기능 도움말, 설정(`⚙ 설정 / Settings / 設定`)에서 한국어·영어·일본어 실시간 전환, 실시간 경과 시간 및 `■ 작업 취소` 지원
+- `crates/forensic-core`: 읽기 전용 `BlockDevice` / `FileSystemAdapter` trait, 7단계 `RecoveryStatus`, 결정론적 `ArtifactRecord`, 확장자 보존 경로 탈출 방지 `sanitize_output_filename`, 스레드 격리형 협력적 작업 취소 토큰
+- `crates/forensic-audit`: Git 커밋 해시 주입, 실행 바이너리 SHA-256 캐싱, 실제 UTC 타임스탬프, Append-only JSONL 해시 체인 `AuditLogger`, 꼬리 절단 방지 `CaseManifest`, Ed25519 자동 전자서명/검증, 디스크 실물 파일 해시 전수 재검증(`verify_exported_files_on_disk`)
+- `crates/forensic-io`: 4096B `AlignedBuffer`, `FileBlockDevice`, 분할 RAW 통합 리더(`MultiSegmentFileDevice`), 순수 Rust `.E01/.E02...` EWF v1 리더(`PureRustEwfDevice`), `RawDiskDevice`(Windows/Linux/macOS, 배드섹터 섹터 단위 정밀 폴백 및 Windows 물리 디스크↔드라이브 역매핑 차단), `Mapfile`, 멀티패스 이미저(Final Verification Read Pass), Disk-to-Disk 클론 엔진
+- `crates/forensic-partition`: MBR/EBR(루프 차단), GPT + 백업 GPT CRC32 교차 검증 및 자동 복원, 1MB/512B VBR·슈퍼블록 헌터(FAT32/exFAT/NTFS/ext4 정밀 Sanity Check), 암호화 볼륨 자동 탐지(`BitLocker`, `LUKS1/2`, `Apple APFS/FileVault`)
+- `crates/forensic-fs`: 순수 Rust FAT32(`FAT32_HI_CLUSTER_ZEROED` 보호 포함), exFAT(Allocation Bitmap 재할당 감지 포함), NTFS(`$MFT` Fixup Array 복원 및 Resident/Non-resident Runlist 디코딩), ext4(Extent Tree·Indirect 블록 포인터·삭제 아이노드 탐색) 어댑터, `Mapfile` 연동 복구 리더
+- `crates/forensic-carver`: 2단계 병렬·스트리밍 카버(`rayon` + `aho-corasick`/`memchr`, EXIF 썸네일 조기 절단 방지 JPEG, PNG, ZIP/DOCX/XLSX/HWPX, HWP(OLE2), PDF, MP4, HEIC, 7z 정밀 검증기)
+- `crates/forensic-cli`: `clap` 기반 CLI 및 CSV / JSONL / SQLite(`rusqlite` `bundled`) / 법원 제출용 A4 인쇄 확인서(`evidence_certificate.html`) 내보내기
+- `crates/forensic-gui`: 카드형 네이티브 데스크톱 GUI(`forensic-gui.exe`) — 일반 복구(폴더 구조 유지·생존 신호등·실시간 이미지/텍스트/Hex 미리보기·매직헤더 대조) / 포렌식 복구 하위 모드, 주요 버튼 오른쪽 끝 `[?]` 상세 기능 도움말, 한국어·영어·일본어 실시간 전환, 전 작업 즉시 `■ 작업 취소` 지원
 
 ---
 
@@ -326,12 +329,12 @@ forensic-cli verify-audit \
 
 ### 지원 범위 및 주의사항
 - **지원 포맷 및 파일 시스템:**
-  - 이미지: RAW(`.dd`, `.img`, `.raw`), 분할 이미지(`.001`, `.002`, ...)
+  - 이미지: 단일 RAW(`.dd`, `.img`, `.raw`), 분할 RAW(`.001`, `.002`, ...), **EnCase EWF v1(`.E01`, `.E02`, ... — LGPL `libewf` 의존성 없는 100% 순수 Rust 리더)**
   - 파일 시스템: FAT32, exFAT, NTFS(표준 `$MFT` Resident/Non-resident), ext4
-  - 카빙: JPEG, PNG, PDF, ZIP/DOCX/XLSX, MP4
+  - 카빙: **JPEG, PNG, HEIC, HWP(한글 OLE2), HWPX(한글 OWPML), PDF, ZIP, DOCX, XLSX, 7z, MP4**
+  - 암호화 볼륨 진단 안내: Windows BitLocker(`-FVE-FS-`), Linux LUKS1/LUKS2, Apple APFS/FileVault 암호화 헤더 자동 식별 및 복호화 안내
 - **현재 미지원 범위:**
-  - BitLocker/EFS 등 암호화 볼륨, NTFS 압축(LZNT1), APFS/HFS+/ReFS
-  - `.E01`/`.Ex01`(EWF) 및 `libtsk`는 라이선스 분리를 위해 trait 슬롯 인터페이스(`--features ewf,tsk`)만 정의되어 있으며 기본 빌드에는 포함되지 않음
+  - 암호화된 볼륨의 키 없는 직접 복호화(BitLocker/LUKS/FileVault는 복호화·마운트 후 복구 필요), EWF v2(`.Ex01`), NTFS 압축(LZNT1), APFS/HFS+/ReFS 파일 시스템 트리 파싱
 - **Windows 관리자 권한:** 물리 디스크 조회(`list-devices`) 및 물리 드라이브 직접 이미징(`\\.\PhysicalDriveN`)은 관리자 권한으로 실행해야 합니다.
 - **클론 대상:** CLI/GUI의 `clone` 명령은 현재 파일 기반 대상(사전 생성된 대상 이미지 파일)에 대한 인플레이스 스트리밍 복제 및 Read-back 검증을 직접 지원합니다.
 

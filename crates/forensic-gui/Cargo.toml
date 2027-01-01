@@ -24,6 +24,7 @@ forensic-fs = { path = "../forensic-fs" }
 forensic-io = { path = "../forensic-io" }
 forensic-partition = { path = "../forensic-partition" }
 hex = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
 rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

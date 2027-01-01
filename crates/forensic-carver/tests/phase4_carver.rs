@@ -310,3 +310,148 @@ fn carver_enforces_unallocated_scope_max_carve_size_and_mapfile_bad_sectors() ->
 
     Ok(())
 }
+
+fn write_ole_dir_entry(slot: &mut [u8], name: &str, obj_type: u8, start_sec: u32, size: u32) {
+    let mut utf16 = Vec::new();
+    for ch in name.encode_utf16() {
+        utf16.extend_from_slice(&ch.to_le_bytes());
+    }
+    utf16.extend_from_slice(&0u16.to_le_bytes());
+    let blen = utf16.len().min(64);
+    slot[..blen].copy_from_slice(&utf16[..blen]);
+    slot[64..66].copy_from_slice(&(blen as u16).to_le_bytes());
+    slot[66] = obj_type;
+    slot[116..120].copy_from_slice(&start_sec.to_le_bytes());
+    slot[120..124].copy_from_slice(&size.to_le_bytes());
+}
+
+fn build_hwp_ole2(is_hwp: bool) -> Vec<u8> {
+    // 4 sectors * 512B = 2048B total:
+    // Header (0..512), Sector 0 = FAT (512..1024), Sector 1 = Directory (1024..1536), Sector 2 = Stream Data (1536..2048)
+    let mut ole = vec![0u8; 4 * 512];
+    ole[0..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+    ole[24..26].copy_from_slice(&0x003Eu16.to_le_bytes());
+    ole[26..28].copy_from_slice(&0x0003u16.to_le_bytes()); // v3
+    ole[28..30].copy_from_slice(&0xFFFEu16.to_le_bytes()); // LE
+    ole[30..32].copy_from_slice(&9u16.to_le_bytes()); // 512B sectors
+    ole[32..34].copy_from_slice(&6u16.to_le_bytes()); // 64B mini-sectors
+    ole[44..48].copy_from_slice(&1u32.to_le_bytes()); // 1 FAT sector
+    ole[48..52].copy_from_slice(&1u32.to_le_bytes()); // first_dir_sec = 1
+    ole[68..72].copy_from_slice(&0xFFFF_FFFEu32.to_le_bytes()); // no extra DIFAT
+    ole[76..512].fill(0xFF);
+    ole[76..80].copy_from_slice(&0u32.to_le_bytes()); // DIFAT[0] = sector 0
+
+    // Sector 0 (512..1024): FAT
+    ole[512..1024].fill(0xFF); // FREESECT
+    ole[512..516].copy_from_slice(&0xFFFF_FFFDu32.to_le_bytes()); // sec 0 = FATSECT
+    ole[516..520].copy_from_slice(&0xFFFF_FFFEu32.to_le_bytes()); // sec 1 = ENDOFCHAIN (Dir)
+    ole[520..524].copy_from_slice(&0xFFFF_FFFEu32.to_le_bytes()); // sec 2 = ENDOFCHAIN (Data)
+
+    // Sector 1 (1024..1536): 4 Directory entries (128B each)
+    write_ole_dir_entry(&mut ole[1024..1152], "Root Entry", 5, 0xFFFF_FFFE, 0);
+    if is_hwp {
+        write_ole_dir_entry(&mut ole[1152..1280], "FileHeader", 2, 2, 256);
+        write_ole_dir_entry(&mut ole[1280..1408], "BodyText", 1, 0xFFFF_FFFE, 0);
+    } else {
+        write_ole_dir_entry(&mut ole[1152..1280], "WordDocument", 2, 2, 256);
+    }
+
+    // Sector 2 (1536..2048): Payload
+    ole[1536..1553].copy_from_slice(b"HWP Document File");
+    ole
+}
+
+fn build_heic() -> Vec<u8> {
+    let mut heic = Vec::new();
+    // ftyp (24 bytes) with major brand `heic` and compatible `mif1`, `heic`
+    heic.extend_from_slice(&24u32.to_be_bytes());
+    heic.extend_from_slice(b"ftypheic\x00\x00\x00\x00mif1heic");
+    // meta (16 bytes) — note still HEIC uses `meta` + `mdat` without `moov`!
+    heic.extend_from_slice(&16u32.to_be_bytes());
+    heic.extend_from_slice(b"meta\x00\x00\x00\x00\x00\x00\x00\x08");
+    // mdat (20 bytes)
+    heic.extend_from_slice(&20u32.to_be_bytes());
+    heic.extend_from_slice(b"mdat\xAA\xBB\xCC\xDD\x11\x22\x33\x44\x55\x66\x77\x88");
+    heic
+}
+
+fn build_7z() -> Vec<u8> {
+    let packed_stream = b"COMPRESSED_7Z_PAYLOAD_BYTES_1234";
+    let next_header = b"\x01\x04\x06\x00\x01\x09\x20\x00\x07\x0B\x01\x00\x01\x23\x03\x01\x01\x05\x5D\x00\x10\x00\x00\x0C\x80\x00\x08\x0A\x01\x00\x00\x00\x00\x00";
+
+    let mut next_crc = Crc32Hasher::new();
+    next_crc.update(next_header);
+    let next_header_crc = next_crc.finalize();
+
+    let mut start_hdr_body = [0u8; 20];
+    start_hdr_body[0..8].copy_from_slice(&(packed_stream.len() as u64).to_le_bytes());
+    start_hdr_body[8..16].copy_from_slice(&(next_header.len() as u64).to_le_bytes());
+    start_hdr_body[16..20].copy_from_slice(&next_header_crc.to_le_bytes());
+
+    let mut start_crc = Crc32Hasher::new();
+    start_crc.update(&start_hdr_body);
+    let start_header_crc = start_crc.finalize();
+
+    let mut out = Vec::with_capacity(32 + packed_stream.len() + next_header.len());
+    out.extend_from_slice(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0x00, 0x04]);
+    out.extend_from_slice(&start_header_crc.to_le_bytes());
+    out.extend_from_slice(&start_hdr_body);
+    out.extend_from_slice(packed_stream);
+    out.extend_from_slice(next_header);
+    out
+}
+
+#[test]
+fn carves_hwp_hwpx_heic_and_7z_accurately_and_rejects_non_hwp_ole_decoy() -> TestResult {
+    let tmp = TempDir::new()?;
+    let mut disk = vec![0xEEu8; 64 * 1024];
+
+    let hwp = build_hwp_ole2(true);
+    let non_hwp_ole = build_hwp_ole2(false);
+    let hwpx = build_stored_zip(&[
+        ("mimetype", b"application/hwp+zip"),
+        ("Contents/header.xml", b"<hh:head/>"),
+        ("Contents/section0.xml", b"<hs:sec>Korean OWPML</hs:sec>"),
+    ]);
+    let heic = build_heic();
+    let seven_z = build_7z();
+
+    disk[2048..2048 + hwp.len()].copy_from_slice(&hwp);
+    disk[8192..8192 + non_hwp_ole.len()].copy_from_slice(&non_hwp_ole);
+    disk[16_384..16_384 + hwpx.len()].copy_from_slice(&hwpx);
+    disk[24_576..24_576 + heic.len()].copy_from_slice(&heic);
+    disk[32_768..32_768 + seven_z.len()].copy_from_slice(&seven_z);
+
+    let dev = MemoryBlockDevice::new("carve-korean-modern", 512, disk)?;
+    let rep = carve_device_to_dir(
+        &dev,
+        None,
+        &tmp.path().join("out"),
+        &CarverConfig::default(),
+    )?;
+
+    // Non-HWP OLE decoy at 8192 MUST be rejected, leaving the exact 4 valid artifacts!
+    assert_eq!(rep.artifacts.len(), 4);
+
+    assert_eq!(rep.artifacts[0].discovery_method, "Carving_HWP");
+    assert_eq!(rep.artifacts[0].status, RecoveryStatus::VerifiedFull);
+    assert_eq!(rep.artifacts[0].recovered_bytes, hwp.len() as u64);
+    assert_eq!(rep.artifacts[0].sha256_recovered, Some(sha256_hex(&hwp)));
+
+    assert_eq!(rep.artifacts[1].discovery_method, "Carving_HWPX");
+    assert_eq!(rep.artifacts[1].status, RecoveryStatus::VerifiedFull);
+    assert_eq!(rep.artifacts[1].sha256_recovered, Some(sha256_hex(&hwpx)));
+
+    assert_eq!(rep.artifacts[2].discovery_method, "Carving_HEIC");
+    assert_eq!(rep.artifacts[2].status, RecoveryStatus::VerifiedFull);
+    assert_eq!(rep.artifacts[2].sha256_recovered, Some(sha256_hex(&heic)));
+
+    assert_eq!(rep.artifacts[3].discovery_method, "Carving_7Z");
+    assert_eq!(rep.artifacts[3].status, RecoveryStatus::VerifiedFull);
+    assert_eq!(
+        rep.artifacts[3].sha256_recovered,
+        Some(sha256_hex(&seven_z))
+    );
+
+    Ok(())
+}

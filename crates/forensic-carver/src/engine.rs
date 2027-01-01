@@ -28,6 +28,8 @@ pub struct MaxCarveSizes {
     pub zip_ooxml_bytes: u64,
     pub pdf_bytes: u64,
     pub mp4_bytes: u64,
+    pub hwp_bytes: u64,
+    pub seven_zip_bytes: u64,
 }
 
 impl Default for MaxCarveSizes {
@@ -38,6 +40,8 @@ impl Default for MaxCarveSizes {
             zip_ooxml_bytes: 128 * 1024 * 1024, // 128 MiB
             pdf_bytes: 64 * 1024 * 1024,        // 64 MiB
             mp4_bytes: 256 * 1024 * 1024,       // 256 MiB
+            hwp_bytes: 64 * 1024 * 1024,        // 64 MiB
+            seven_zip_bytes: 256 * 1024 * 1024, // 256 MiB
         }
     }
 }
@@ -50,6 +54,8 @@ impl MaxCarveSizes {
             SignatureFamily::ZipContainer => self.zip_ooxml_bytes,
             SignatureFamily::Pdf => self.pdf_bytes,
             SignatureFamily::Mp4 => self.mp4_bytes,
+            SignatureFamily::OleCompound => self.hwp_bytes,
+            SignatureFamily::SevenZip => self.seven_zip_bytes,
         }
     }
 }
@@ -159,6 +165,7 @@ fn stream_carved_range_to_file(
     let mut all_bytes_zero = true;
 
     while pos < carved_len {
+        forensic_core::check_io_interrupted()?;
         let req = ((carved_len - pos) as usize).min(EXTRACT_IO_CHUNK);
         let dev_off = start_offset.saturating_add(pos);
         let global_off = part_base.saturating_add(dev_off);
@@ -273,6 +280,7 @@ pub fn carve_device_to_dir(
     let mf_ctx = mapfile.map(|mf| (mf, config.partition_base_offset));
 
     for cand in &stage1_candidates {
+        forensic_core::check_io_interrupted()?;
         if config.suppress_embedded_subheaders && cand.offset < verified_container_end {
             skipped_embedded_candidates = skipped_embedded_candidates.saturating_add(1);
             continue;

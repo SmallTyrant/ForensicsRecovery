@@ -530,6 +530,7 @@ pub fn hash_image_files_end_to_end(
         let mut file = File::open(path)?;
         let mut seg_sha = Sha256::new();
         loop {
+            forensic_core::check_io_interrupted()?;
             let n = file.read(scratch_buf)?;
             if n == 0 {
                 break;

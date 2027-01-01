@@ -26,7 +26,7 @@ pub use signing::{
 };
 pub use verify::{
     verify_chain_reader_with_manifest, verify_chain_str_with_manifest, verify_chain_with_manifest,
-    ChainVerificationReport,
+    verify_exported_files_on_disk, ChainVerificationReport,
 };
 
 /// Compile-time Git commit hash injected by `build.rs` (falls back to `"nogit"`).

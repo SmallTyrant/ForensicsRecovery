@@ -9,8 +9,9 @@ use forensic_io::{compute_target_fingerprint_token, enumerate_raw_disks, RawDisk
 
 use crate::i18n::UiLanguage;
 use crate::quick_recovery::{
-    enumerate_quick_disks, recover_selected_items_with_cancel, scan_recently_deleted_with_cancel,
-    QuickDeletedItem, QuickDiskChoice, QuickItemRecoveryResult, QuickScanResult, QuickSourceKind,
+    enumerate_quick_disks, recover_selected_items_with_options, scan_recently_deleted_with_cancel,
+    QuickDeletedItem, QuickDiskChoice, QuickItemRecoveryResult, QuickRecoverOptions,
+    QuickScanResult, QuickSourceKind,
 };
 
 /// Discovered physical device row displayed in the GUI device selector & list view.
@@ -552,6 +553,7 @@ pub fn run_quick_scan_deleted(
 pub fn run_quick_recover_selected(
     items: Vec<QuickDeletedItem>,
     output_dir: PathBuf,
+    options: QuickRecoverOptions,
     lang: UiLanguage,
     cancel_flag: Option<&AtomicBool>,
 ) -> QuickWorkerEvent {
@@ -561,7 +563,7 @@ pub fn run_quick_recover_selected(
         UiLanguage::Japanese => "選択復元・ハッシュ検証",
     };
 
-    match recover_selected_items_with_cancel(&items, &output_dir, cancel_flag) {
+    match recover_selected_items_with_options(&items, &output_dir, &options, cancel_flag) {
         Ok(summary) => {
             let headline = match lang {
                 UiLanguage::Korean => format!(

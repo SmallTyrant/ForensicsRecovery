@@ -2,10 +2,78 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
+use crate::binary_hash::compute_file_sha256;
 use crate::chain::{AuditEvent, SessionStartPayload, ACTION_SESSION_START, GENESIS_PREV_HASH};
 use crate::error::{AuditError, AuditResult};
 use crate::manifest::{normalize_json_str, CaseManifest};
 use crate::signing::verify_manifest_signature;
+
+/// Verifies every physical file sealed inside `manifest.exported_artifact_hashes` relative to `base_dir`.
+///
+/// Detects:
+/// 1. Any 1-byte post-session modification to a recovered file (`files/*`), acquired image (`.dd`/`.001`),
+///    mapfile, summary report, HTML certificate, or exported CSV/JSONL/SQLite catalog.
+/// 2. Deletion of any mandatory sealed artifact file under `base_dir`.
+pub fn verify_exported_files_on_disk(
+    base_dir: &Path,
+    manifest: &CaseManifest,
+) -> AuditResult<usize> {
+    let mut verified_count = 0usize;
+
+    for (rel_key, expected_sha256) in &manifest.exported_artifact_hashes {
+        // Virtual target read-back range hashes (recorded during disk-to-disk clone) are not regular files in `base_dir`.
+        if rel_key.starts_with("target_readback_") {
+            continue;
+        }
+
+        let direct_candidate = base_dir.join(rel_key);
+        let resolved_path = if direct_candidate.is_file() {
+            Some(direct_candidate)
+        } else if let Some(export_name) = rel_key.strip_prefix("exports/") {
+            let flat_candidate = base_dir.join(export_name);
+            if flat_candidate.is_file() {
+                Some(flat_candidate)
+            } else {
+                None
+            }
+        } else if Path::new(rel_key).is_absolute() && Path::new(rel_key).is_file() {
+            Some(Path::new(rel_key).to_path_buf())
+        } else {
+            None
+        };
+
+        match resolved_path {
+            Some(path) => {
+                let actual_sha256 = compute_file_sha256(&path)?;
+                if !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
+                    return Err(AuditError::ManifestSealMismatch {
+                        reason: format!(
+                            "on-disk SHA-256 mismatch for '{}': manifest sealed {}, actual file has {}",
+                            rel_key, expected_sha256, actual_sha256
+                        ),
+                    });
+                }
+                verified_count += 1;
+            }
+            None => {
+                // External `--export-*` paths may live outside `base_dir`, whereas all primary artifacts
+                // (`files/*`, image segments, `.mapfile.json`, `.sha256`, `recovery_summary.txt`, `evidence_certificate.html`)
+                // reside inside `base_dir` and must not be missing.
+                if !rel_key.starts_with("exports/") {
+                    return Err(AuditError::ManifestSealMismatch {
+                        reason: format!(
+                            "sealed artifact '{}' is missing from '{}'",
+                            rel_key,
+                            base_dir.display()
+                        ),
+                    });
+                }
+            }
+        }
+    }
+
+    Ok(verified_count)
+}
 
 /// Summary produced when an audit JSONL chain and its [`CaseManifest`] pass full cryptographic verification.
 #[derive(Debug, Clone, PartialEq, Eq)]

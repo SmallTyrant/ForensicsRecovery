@@ -435,6 +435,7 @@ pub fn clone_disk_to_disk(
     // ========================================================================
     let mut offset = 0u64;
     while offset < original_size {
+        forensic_core::check_io_interrupted()?;
         let to_read = ((original_size - offset) as usize).min(config.chunk_size_bytes);
         let chunk_buf = io_buf.subslice_mut(to_read)?;
         let status = source.read_at(offset, chunk_buf)?;
@@ -509,6 +510,7 @@ pub fn clone_disk_to_disk(
             let mut win_off = bad_ext.offset;
 
             while win_off < ext_end {
+                forensic_core::check_io_interrupted()?;
                 let win_len = ((ext_end - win_off) as usize).min(coarse_step);
                 let mut coarse_recovered = false;
 
@@ -593,6 +595,7 @@ pub fn clone_disk_to_disk(
                 io_buf.fill_zero();
                 let mut tail_off = original_size;
                 while tail_off < target_identity.size_bytes {
+                    forensic_core::check_io_interrupted()?;
                     let n = ((target_identity.size_bytes - tail_off) as usize)
                         .min(config.chunk_size_bytes);
                     target.write_at(tail_off, &io_buf.as_slice()[..n])?;
@@ -614,6 +617,7 @@ pub fn clone_disk_to_disk(
     let mut chunk_idx = 0usize;
 
     while rb_offset < original_size {
+        forensic_core::check_io_interrupted()?;
         let to_verify = ((original_size - rb_offset) as usize).min(config.chunk_size_bytes);
         let rb_slice = io_buf.subslice_mut(to_verify)?;
         let got = target.read_at(rb_offset, rb_slice)?;
@@ -708,10 +712,18 @@ pub fn clone_disk_to_disk(
         config.notes.take(),
         exported_artifact_hashes,
     )?;
-    if let Some(keypair) = &config.signing_key {
-        sign_manifest(&mut manifest, keypair)?;
-    }
+    let sig = match &config.signing_key {
+        Some(keypair) => sign_manifest(&mut manifest, keypair)?,
+        None => {
+            let ephemeral_kp = Ed25519KeyPair::generate()?;
+            sign_manifest(&mut manifest, &ephemeral_kp)?
+        }
+    };
     fs::write(&manifest_path, serde_json::to_string_pretty(&manifest)?)?;
+    let pubkey_sidecar_path = config
+        .metadata_output_dir
+        .join("clone.manifest.json.pubkey.hex");
+    fs::write(&pubkey_sidecar_path, format!("{}\n", sig.public_key_hex))?;
 
     Ok(CloneReport {
         target_identity,

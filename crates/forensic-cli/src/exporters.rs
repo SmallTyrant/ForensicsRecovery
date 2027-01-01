@@ -237,6 +237,229 @@ pub fn format_provenance_and_legal_footer(env_info: &ToolEnvironment) -> String 
     )
 }
 
+/// Metadata header rendered into the printable A4 Court / Chain-of-Custody HTML Evidence Certificate.
+pub struct CourtCertificateMeta<'a> {
+    pub case_id: &'a str,
+    pub evidence_id: &'a str,
+    pub operator: &'a str,
+    pub source_description: &'a str,
+    pub generated_at_utc: &'a str,
+    pub env_info: &'a ToolEnvironment,
+}
+
+fn html_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Exports an A4 print-ready HTML/PDF Evidence & SHA-256 Hash Integrity Certificate (`evidence_certificate.html`)
+/// with Case/Tool provenance, 7-state recovery summary, per-artifact SHA-256 schedule,
+/// Examiner / Witness / Custodian wet-ink signature blocks, and mandatory `LEGAL_DISCLAIMER`.
+pub fn export_court_certificate_html(
+    path: &Path,
+    meta: &CourtCertificateMeta<'_>,
+    records: &[ArtifactRecord],
+) -> Result<(), CliError> {
+    use std::collections::BTreeMap;
+
+    const MAX_INLINE_HTML_ROWS: usize = 2_000;
+
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+
+    let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut total_recovered_bytes = 0u64;
+    for rec in records {
+        *counts.entry(rec.status.code()).or_insert(0) += 1;
+        total_recovered_bytes = total_recovered_bytes.saturating_add(rec.recovered_bytes);
+    }
+
+    let file = File::create(path)?;
+    let mut w = BufWriter::new(file);
+
+    writeln!(
+        w,
+        "<!DOCTYPE html>\n<html lang=\"ko\">\n<head>\n<meta charset=\"UTF-8\">\n\
+         <title>디지털 증거 복구 및 해시 무결성 확인서 — {}</title>\n\
+         <style>\n\
+         @page {{ size: A4; margin: 14mm; }}\n\
+         body {{ font-family: 'Malgun Gothic', 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif; color: #0f172a; margin: 24px auto; max-width: 980px; line-height: 1.45; font-size: 12.5px; }}\n\
+         h1 {{ font-size: 20px; text-align: center; margin: 4px 0 2px 0; letter-spacing: -0.3px; }}\n\
+         .subtitle {{ text-align: center; color: #475569; font-size: 12px; margin-bottom: 16px; border-bottom: 2px solid #0f172a; padding-bottom: 10px; }}\n\
+         h2 {{ font-size: 14px; margin: 18px 0 6px 0; padding-left: 8px; border-left: 4px solid #1d4ed8; color: #0f172a; }}\n\
+         table {{ width: 100%; border-collapse: collapse; margin-bottom: 12px; table-layout: fixed; }}\n\
+         th, td {{ border: 1px solid #cbd5e1; padding: 6px 8px; vertical-align: top; word-wrap: break-word; overflow-wrap: anywhere; }}\n\
+         th {{ background: #f1f5f9; font-weight: 700; text-align: left; color: #1e293b; }}\n\
+         .mono {{ font-family: Consolas, 'Courier New', monospace; font-size: 11px; }}\n\
+         .badge-ok {{ color: #166534; font-weight: 700; }}\n\
+         .badge-warn {{ color: #b45309; font-weight: 700; }}\n\
+         .badge-err {{ color: #b91c1c; font-weight: 700; }}\n\
+         .sig-grid td {{ height: 68px; }}\n\
+         .legal-box {{ margin-top: 16px; padding: 10px 12px; background: #f8fafc; border: 1px solid #94a3b8; font-size: 11.5px; color: #334155; }}\n\
+         .toolbar {{ text-align: right; margin-bottom: 12px; }}\n\
+         .print-btn {{ background: #1d4ed8; color: #ffffff; border: none; border-radius: 6px; padding: 8px 16px; font-size: 13px; font-weight: 700; cursor: pointer; }}\n\
+         @media print {{ .no-print {{ display: none !important; }} body {{ margin: 0; max-width: none; }} }}\n\
+         </style>\n</head>\n<body>",
+        html_escape(meta.case_id)
+    )?;
+
+    writeln!(
+        w,
+        "<div class=\"toolbar no-print\"><button class=\"print-btn\" onclick=\"window.print()\">인쇄 / PDF 저장 (Ctrl+P)</button></div>\n\
+         <h1>디지털 증거 복구 및 해시 무결성 확인서</h1>\n\
+         <div class=\"subtitle\">Digital Forensics Recovery &amp; SHA-256 Hash Integrity Certificate</div>"
+    )?;
+
+    writeln!(
+        w,
+        "<h2>1. 사건 및 분석 도구 증명 정보 (Case &amp; Tool Provenance)</h2>\n\
+         <table>\n\
+         <tr><th style=\"width:20%\">사건 번호 (Case ID)</th><td style=\"width:30%\">{}</td>\
+             <th style=\"width:20%\">증거물 번호 (Evidence ID)</th><td style=\"width:30%\">{}</td></tr>\n\
+         <tr><th>분석·복구 수행자</th><td>{}</td>\
+             <th>확인서 생성 시각 (UTC)</th><td class=\"mono\">{}</td></tr>\n\
+         <tr><th>원본 매체 / 이미지</th><td colspan=\"3\" class=\"mono\">{}</td></tr>\n\
+         <tr><th>분석 도구 및 버전</th><td>{} v{}+{}</td>\
+             <th>분석 호스트 OS</th><td>{} ({}, {})</td></tr>\n\
+         <tr><th>실행 도구 자체 SHA-256</th><td colspan=\"3\" class=\"mono\">{}</td></tr>\n\
+         </table>",
+        html_escape(meta.case_id),
+        html_escape(meta.evidence_id),
+        html_escape(meta.operator),
+        html_escape(meta.generated_at_utc),
+        html_escape(meta.source_description),
+        html_escape(&meta.env_info.tool_name),
+        html_escape(&meta.env_info.tool_version),
+        html_escape(&meta.env_info.git_commit_hash),
+        html_escape(&meta.env_info.os_name),
+        html_escape(&meta.env_info.os_arch),
+        html_escape(&meta.env_info.os_family),
+        html_escape(&meta.env_info.binary_sha256),
+    )?;
+
+    writeln!(
+        w,
+        "<h2>2. 복구 분류 집계 (Recovery Status Summary)</h2>\n\
+         <table>\n\
+         <tr><th>총 식별·복구 아티팩트</th><td><strong>{} 개</strong> (총 복구 바이트: {} bytes)</td>\
+             <th>원본 매체 접근 방식</th><td><strong>100% 읽기 전용 (Read-Only)</strong></td></tr>\n\
+         <tr><th>상태별 세부 건수</th><td colspan=\"3\">",
+        records.len(),
+        total_recovered_bytes
+    )?;
+
+    if counts.is_empty() {
+        write!(w, "복구 항목 없음 (0)")?;
+    } else {
+        let summary_parts: Vec<String> = counts
+            .iter()
+            .map(|(code, cnt)| format!("{}: <strong>{}</strong>", html_escape(code), cnt))
+            .collect();
+        write!(w, "{}", summary_parts.join(" &nbsp;|&nbsp; "))?;
+    }
+    writeln!(w, "</td></tr>\n</table>")?;
+
+    let shown = records.len().min(MAX_INLINE_HTML_ROWS);
+    writeln!(
+        w,
+        "<h2>3. 복구 파일별 SHA-256 해시 명세표 (Artifact SHA-256 Schedule — 표시 {}/{} 건)</h2>\n\
+         <table>\n\
+         <thead><tr>\
+         <th style=\"width:10%\">ID</th>\
+         <th style=\"width:20%\">파일명</th>\
+         <th style=\"width:19%\">원본 경로</th>\
+         <th style=\"width:11%\">발견 방식</th>\
+         <th style=\"width:12%\">상태 (복구율)</th>\
+         <th style=\"width:8%\">크기(B)</th>\
+         <th style=\"width:20%\">복구 파일 SHA-256</th>\
+         </tr></thead>\n<tbody>",
+        shown,
+        records.len()
+    )?;
+
+    for rec in records.iter().take(MAX_INLINE_HTML_ROWS) {
+        let code = rec.status.code();
+        let css = if matches!(code, "VerifiedFull" | "CompleteUnverified") {
+            "badge-ok"
+        } else if matches!(code, "Failed" | "ZeroedOrTrimmed") {
+            "badge-err"
+        } else {
+            "badge-warn"
+        };
+        writeln!(
+            w,
+            "<tr>\
+             <td class=\"mono\">{}</td>\
+             <td>{}</td>\
+             <td class=\"mono\">{}</td>\
+             <td>{}</td>\
+             <td class=\"{css}\">{} ({})</td>\
+             <td class=\"mono\">{}</td>\
+             <td class=\"mono\">{}</td>\
+             </tr>",
+            html_escape(&rec.artifact_id),
+            html_escape(&rec.file_name),
+            html_escape(&rec.original_path),
+            html_escape(&rec.discovery_method),
+            html_escape(code),
+            html_escape(&rec.coverage_percent),
+            rec.recovered_bytes,
+            html_escape(rec.sha256_recovered.as_deref().unwrap_or("-")),
+        )?;
+    }
+    writeln!(w, "</tbody>\n</table>")?;
+
+    if records.len() > MAX_INLINE_HTML_ROWS {
+        writeln!(
+            w,
+            "<p style=\"color:#475569;font-size:11.5px;\">※ 인쇄 가독성을 위해 상위 {}건만 본 확인서에 표기하였으며, 전체 {}건의 무결성 해시 명세는 동봉된 <code>artifacts.csv</code> / <code>artifacts.sqlite</code> 및 <code>recover.manifest.json</code>에 전수 봉인되어 있습니다.</p>",
+            MAX_INLINE_HTML_ROWS,
+            records.len()
+        )?;
+    }
+
+    writeln!(
+        w,
+        "<h2>4. 확인 및 참관 서명란 (Chain-of-Custody &amp; Witness Attestation)</h2>\n\
+         <table class=\"sig-grid\">\n\
+         <tr>\
+         <th style=\"width:33%\">분석·복구 수행자 (Examiner)</th>\
+         <th style=\"width:34%\">제출인 / 피압수자 / 참관인 (Owner / Witness)</th>\
+         <th style=\"width:33%\">인수자 / 증거보관책임자 (Custodian)</th>\
+         </tr>\n\
+         <tr>\
+         <td>소속: <br>성명: {} &nbsp;&nbsp;&nbsp;&nbsp;(서명/인)<br>일시: </td>\
+         <td>소속/관계: <br>성명: &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;(서명/인)<br>일시: </td>\
+         <td>소속: <br>성명: &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;(서명/인)<br>일시: </td>\
+         </tr>\n\
+         </table>",
+        html_escape(meta.operator)
+    )?;
+
+    writeln!(
+        w,
+        "<div class=\"legal-box\"><strong>법적 범위 고지 (Legal Scope Notice):</strong> {}</div>\n\
+         </body>\n</html>",
+        html_escape(LEGAL_DISCLAIMER)
+    )?;
+
+    w.flush()?;
+    Ok(())
+}
+
 #[allow(dead_code)]
 fn _assert_audit_err_convertible(e: AuditError) -> CliError {
     CliError::Audit(e)

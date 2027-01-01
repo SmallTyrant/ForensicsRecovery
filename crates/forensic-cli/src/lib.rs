@@ -11,9 +11,10 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use forensic_audit::{
-    compute_file_sha256, current_binary_sha256, current_utc_iso8601, verify_chain_with_manifest,
-    verify_manifest_signature, AuditError, AuditLogger, AuditSessionConfig, CaseManifest,
-    ToolEnvironment, ACTION_SESSION_END,
+    compute_file_sha256, current_binary_sha256, current_utc_iso8601, sign_manifest,
+    verify_chain_with_manifest, verify_exported_files_on_disk, verify_manifest_signature,
+    AuditError, AuditLogger, AuditSessionConfig, CaseManifest, Ed25519KeyPair, ToolEnvironment,
+    ACTION_SESSION_END,
 };
 use forensic_carver::{carve_device_to_dir, CarveScope, CarverConfig, CarverError};
 use forensic_core::{
@@ -24,8 +25,8 @@ use forensic_fs::{detect_adapter, detect_adapter_with_mapfile, FsError, MapfileR
 use forensic_io::{
     acquire_image, clone_disk_to_disk, compute_target_fingerprint_token, enumerate_raw_disks,
     is_linux_whole_disk_name, is_macos_raw_whole_disk_name, is_windows_physical_drive_path,
-    validate_output_isolation, AcquireConfig, CloneConfig, FileBlockDevice, FileCloneTarget,
-    IoError, Mapfile, RawDiskDevice, TailHandlingPolicy,
+    open_forensic_image_or_file, validate_output_isolation, AcquireConfig, CloneConfig,
+    FileCloneTarget, IoError, Mapfile, RawDiskDevice, TailHandlingPolicy,
 };
 use forensic_partition::{analyze_disk_partitions, HuntMode, PartitionError, PartitionSliceDevice};
 use serde::Serialize;
@@ -33,7 +34,7 @@ use thiserror::Error;
 
 use crate::exporters::{
     export_artifacts_csv, export_artifacts_jsonl, export_artifacts_sqlite,
-    format_provenance_and_legal_footer,
+    export_court_certificate_html, format_provenance_and_legal_footer, CourtCertificateMeta,
 };
 
 #[derive(Debug, Error)]
@@ -195,8 +196,8 @@ fn open_readonly_source_device(path: &Path) -> Result<Box<dyn BlockDevice>, CliE
         let raw = RawDiskDevice::open_readonly(&s)?;
         Ok(Box::new(raw))
     } else {
-        let file_dev = FileBlockDevice::open(path)?;
-        Ok(Box::new(file_dev))
+        let img_dev = open_forensic_image_or_file(path)?;
+        Ok(img_dev)
     }
 }
 
@@ -438,6 +439,23 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
                 }
             }
 
+            for enc in &analysis.encrypted_volumes {
+                match enc.partition_index {
+                    Some(idx) => out.push_str(&format!(
+                        "- [ENCRYPTED] Partition #{idx} at offset {}: {} ({})\n",
+                        enc.offset_bytes,
+                        enc.scheme.display_name(),
+                        enc.guidance
+                    )),
+                    None => out.push_str(&format!(
+                        "- [ENCRYPTED] Volume at offset {}: {} ({})\n",
+                        enc.offset_bytes,
+                        enc.scheme.display_name(),
+                        enc.guidance
+                    )),
+                }
+            }
+
             out.push_str(&footer);
             Ok(out)
         }
@@ -529,6 +547,7 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
             };
 
             for (part_base, part_len) in volume_targets {
+                forensic_core::check_io_interrupted()?;
                 let slice =
                     PartitionSliceDevice::new(dev.as_ref(), part_base, part_len, "recover-vol")?;
 
@@ -557,6 +576,7 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
                 }
 
                 for entry in &entries {
+                    forensic_core::check_io_interrupted()?;
                     if !entry.is_deleted {
                         for ex in &entry.physical_extents {
                             allocated_ranges.push(ByteRange::new(
@@ -742,6 +762,36 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
             let summary_sha = compute_file_sha256(&summary_report_path)?;
             exported_artifact_hashes.insert(String::from("recovery_summary.txt"), summary_sha);
 
+            // Generate A4 print-ready Court / Evidence Hash Certificate (`evidence_certificate.html`) and seal its SHA-256
+            let cert_html_path = output_dir.join("evidence_certificate.html");
+            let cert_utc = current_utc_iso8601();
+            let src_desc = input.display().to_string();
+            export_court_certificate_html(
+                &cert_html_path,
+                &CourtCertificateMeta {
+                    case_id: &case_id,
+                    evidence_id: &evidence_id,
+                    operator: &operator,
+                    source_description: &src_desc,
+                    generated_at_utc: &cert_utc,
+                    env_info: &env_info,
+                },
+                &all_artifacts,
+            )?;
+            let cert_sha = compute_file_sha256(&cert_html_path)?;
+            exported_artifact_hashes
+                .insert(String::from("evidence_certificate.html"), cert_sha.clone());
+            audit.append_event(
+                cert_utc,
+                "EXPORT_CERTIFICATE_SEALED",
+                &ExportFileAuditPayload {
+                    format: String::from("html_certificate"),
+                    path: cert_html_path.display().to_string(),
+                    sha256: cert_sha,
+                    record_count: all_artifacts.len(),
+                },
+            )?;
+
             let scope_label = match carve_scope {
                 CliCarveScope::Unallocated => "unallocated",
                 CliCarveScope::Full => "full",
@@ -756,12 +806,16 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
                 },
             )?;
 
-            let manifest = audit.build_manifest(
+            let mut manifest = audit.build_manifest(
                 current_utc_iso8601(),
                 Some(format!("Recovered {} artifacts", all_artifacts.len())),
                 exported_artifact_hashes,
             )?;
+            let session_kp = Ed25519KeyPair::generate()?;
+            let sig = sign_manifest(&mut manifest, &session_kp)?;
             fs::write(&manifest_path, serde_json::to_string_pretty(&manifest)?)?;
+            let pubkey_path = output_dir.join("recover.manifest.json.pubkey.hex");
+            fs::write(&pubkey_path, format!("{}\n", sig.public_key_hex))?;
 
             Ok(summary)
         }
@@ -779,10 +833,19 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
             }
 
             let report = verify_chain_with_manifest(&audit_log, &parsed_manifest)?;
+            let base_dir = manifest
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let verified_disk_files = verify_exported_files_on_disk(base_dir, &parsed_manifest)?;
+
             let mut out = String::from("=== Forensic Audit Chain Verification PASSED ===\n");
             out.push_str(&format!(
-                "Verified Events: {} (last_seq={}, signature_verified={})\n",
-                report.verified_events, report.last_seq, report.signature_verified
+                "Verified Events: {} (last_seq={}, signature_verified={}, verified_files_on_disk={})\n",
+                report.verified_events,
+                report.last_seq,
+                report.signature_verified,
+                verified_disk_files
             ));
             out.push_str(&format!("Last Event Hash: {}\n", report.last_event_hash));
             out.push_str(&footer);
