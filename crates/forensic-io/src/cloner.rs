@@ -690,8 +690,9 @@ pub fn clone_disk_to_disk(
         readback_digests.sha256.clone(),
     );
 
+    let end_ts = forensic_audit::current_utc_iso8601();
     audit.append_event(
-        &config.timestamp_utc,
+        &end_ts,
         ACTION_SESSION_END,
         &CloneCompleteAuditPayload {
             source_device_id: String::from(source.device_id()),
@@ -709,11 +710,17 @@ pub fn clone_disk_to_disk(
         },
     )?;
 
-    let mut manifest = audit.build_manifest(
-        &config.timestamp_utc,
-        config.notes.take(),
-        exported_artifact_hashes,
-    )?;
+    let key_mode_tag = if config.signing_key.is_some() {
+        "key_mode=persistent_examiner_key"
+    } else {
+        "key_mode=ephemeral_session_key"
+    };
+    let merged_notes = match config.notes.take() {
+        Some(n) if !n.trim().is_empty() => Some(format!("{n}; {key_mode_tag}")),
+        _ => Some(String::from(key_mode_tag)),
+    };
+
+    let mut manifest = audit.build_manifest(end_ts, merged_notes, exported_artifact_hashes)?;
     let sig = match &config.signing_key {
         Some(keypair) => sign_manifest(&mut manifest, keypair)?,
         None => {

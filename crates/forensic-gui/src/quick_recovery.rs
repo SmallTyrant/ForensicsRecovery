@@ -1266,6 +1266,13 @@ pub fn recover_selected_items_with_options(
                 }
             })
             .unwrap_or_else(|| String::from("selective-recovery"));
+        let source_sha256 = selected.first().and_then(|it| match &it.backing {
+            QuickItemBacking::FilesystemEntry {
+                source: QuickSourceKind::ImageFile { path },
+                ..
+            } if path.is_file() => forensic_audit::compute_file_sha256(path).ok(),
+            _ => None,
+        });
         let cert_utc = current_utc_iso8601();
         match export_court_certificate_html(
             &cert_path,
@@ -1274,6 +1281,10 @@ pub fn recover_selected_items_with_options(
                 evidence_id: "EVID-SELECTIVE-001",
                 operator: &options.operator,
                 source_description: &src_desc,
+                source_sha256: source_sha256.as_deref(),
+                manifest_pubkey_hex: None,
+                key_mode_label: None,
+                audit_chain_head_hash: None,
                 generated_at_utc: &cert_utc,
                 env_info: &env_info,
             },

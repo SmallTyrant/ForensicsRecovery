@@ -60,19 +60,17 @@ pub fn verify_exported_files_on_disk(
                     Ok(1)
                 }
                 None => {
-                    // External `--export-*` paths may live outside `base_dir`, whereas all primary artifacts
-                    // (`files/*`, image segments, `.mapfile.json`, `.sha256`, `recovery_summary.txt`, `evidence_certificate.html`)
-                    // reside inside `base_dir` and must not be missing.
-                    if !rel_key.starts_with("exports/") {
-                        return Err(AuditError::ManifestSealMismatch {
-                            reason: format!(
-                                "sealed artifact '{}' is missing from '{}'",
-                                rel_key,
-                                base_dir.display()
-                            ),
-                        });
-                    }
-                    Ok(0)
+                    // Every artifact sealed into `manifest.exported_artifact_hashes` (including
+                    // `files/*`, image segments, `.mapfile.json`, `.sha256`, `recovery_summary.txt`,
+                    // `evidence_certificate.html`, and `exports/artifacts.{csv,jsonl,sqlite}`) MUST
+                    // remain present on disk; silent deletion is a tamper failure.
+                    Err(AuditError::ManifestSealMismatch {
+                        reason: format!(
+                            "sealed artifact '{}' is missing from '{}'",
+                            rel_key,
+                            base_dir.display()
+                        ),
+                    })
                 }
             }
         })

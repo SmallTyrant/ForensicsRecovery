@@ -32,7 +32,8 @@ impl Ed25519KeyPair {
 
     /// Reconstructs an [`Ed25519KeyPair`] from a 64-character hex secret key string.
     pub fn from_secret_hex(secret_hex: &str) -> AuditResult<Self> {
-        let decoded = hex::decode(secret_hex).map_err(|err| AuditError::InvalidCryptoFormat {
+        let trimmed = secret_hex.trim();
+        let decoded = hex::decode(trimmed).map_err(|err| AuditError::InvalidCryptoFormat {
             reason: format!("invalid secret key hex: {err}"),
         })?;
         let bytes: [u8; 32] = decoded
@@ -43,8 +44,18 @@ impl Ed25519KeyPair {
         Ok(Self::from_secret_bytes(&bytes))
     }
 
+    /// Loads a persistent examiner [`Ed25519KeyPair`] from a file containing a 64-character hex secret key.
+    pub fn from_secret_file(path: &std::path::Path) -> AuditResult<Self> {
+        let content = std::fs::read_to_string(path)?;
+        Self::from_secret_hex(&content)
+    }
+
     pub fn secret_key_bytes(&self) -> [u8; 32] {
         self.signing_key.to_bytes()
+    }
+
+    pub fn secret_key_hex(&self) -> String {
+        hex::encode(self.secret_key_bytes())
     }
 
     pub fn public_key_bytes(&self) -> [u8; 32] {

@@ -60,6 +60,9 @@ pub struct AcquireConfig {
     pub notes: Option<String>,
     /// Optional Ed25519 keypair to cryptographically sign `CaseManifest`.
     pub signing_key: Option<Ed25519KeyPair>,
+    /// When `false` (default), mid-session and session-end audit events record real-time UTC wall-clock
+    /// timestamps (`current_utc_iso8601()`). Set `true` only in deterministic unit tests.
+    pub use_fixed_timestamp: bool,
 }
 
 impl AcquireConfig {
@@ -84,6 +87,15 @@ impl AcquireConfig {
             cli_args: vec![String::from("forensic-io"), String::from("acquire")],
             notes: None,
             signing_key: None,
+            use_fixed_timestamp: false,
+        }
+    }
+
+    fn current_event_timestamp(&self) -> String {
+        if self.use_fixed_timestamp {
+            self.timestamp_utc.clone()
+        } else {
+            forensic_audit::current_utc_iso8601()
         }
     }
 }
@@ -492,7 +504,7 @@ pub fn acquire_image(
                 mapfile.record_buffer_observation(offset, chunk_buf, sector_size, &bad_ranges)?;
 
                 audit.append_event(
-                    &config.timestamp_utc,
+                    config.current_event_timestamp(),
                     "PASS1_BAD_SECTOR_SKIPPED",
                     &BadSectorSkipAuditPayload {
                         chunk_offset: offset,
@@ -511,7 +523,7 @@ pub fn acquire_image(
                 let bad_range = ByteRange::new(offset, to_read as u64);
                 mapfile.update_range(offset, to_read as u64, SectorState::BadSector)?;
                 audit.append_event(
-                    &config.timestamp_utc,
+                    config.current_event_timestamp(),
                     "PASS1_BAD_SECTOR_SKIPPED",
                     &BadSectorSkipAuditPayload {
                         chunk_offset: offset,
@@ -620,7 +632,7 @@ pub fn acquire_image(
 
         let remaining_bad_bytes = mapfile.total_bytes_in_state(SectorState::BadSector);
         audit.append_event(
-            &config.timestamp_utc,
+            config.current_event_timestamp(),
             "ACQUIRE_PASS2_RETRY_COMPLETE",
             &Pass2RetryAuditPayload {
                 initial_bad_bytes: pass1_bad_bytes,
@@ -711,8 +723,9 @@ pub fn acquire_image(
         .unwrap_or_else(|| sha256_sidecar_path.display().to_string());
     exported_artifact_hashes.insert(sha256_key, sha256_sidecar_sha);
 
+    let end_ts = config.current_event_timestamp();
     audit.append_event(
-        &config.timestamp_utc,
+        &end_ts,
         ACTION_SESSION_END,
         &AcquireCompleteAuditPayload {
             total_bytes: total_size,
@@ -727,11 +740,17 @@ pub fn acquire_image(
         },
     )?;
 
-    let mut manifest = audit.build_manifest(
-        &config.timestamp_utc,
-        config.notes.take(),
-        exported_artifact_hashes,
-    )?;
+    let key_mode_tag = if config.signing_key.is_some() {
+        "key_mode=persistent_examiner_key"
+    } else {
+        "key_mode=ephemeral_session_key"
+    };
+    let merged_notes = match config.notes.take() {
+        Some(n) if !n.trim().is_empty() => Some(format!("{n}; {key_mode_tag}")),
+        _ => Some(String::from(key_mode_tag)),
+    };
+
+    let mut manifest = audit.build_manifest(end_ts, merged_notes, exported_artifact_hashes)?;
     let sig = match &config.signing_key {
         Some(keypair) => sign_manifest(&mut manifest, keypair)?,
         None => {

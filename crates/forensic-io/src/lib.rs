@@ -39,7 +39,8 @@ pub use mapfile::{MapExtent, Mapfile, SectorState, MAPFILE_FORMAT_VERSION};
 pub use os_raw::WindowsVolumeLockGuard;
 pub use os_raw::{
     enumerate_raw_disks, is_linux_whole_disk_name, is_macos_raw_whole_disk_name,
-    is_windows_physical_drive_path, RawDiskDevice, RawDiskInfo, WindowsVolumeLockGuidance,
+    is_windows_physical_drive_path, probe_os_device_write_protection, OsWriteProtectionStatus,
+    RawDiskDevice, RawDiskInfo, WindowsVolumeLockGuidance,
 };
 pub use safety::{
     is_same_or_child_raw_device, normalize_device_identifier, resolve_prospective_path,

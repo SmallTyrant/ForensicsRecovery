@@ -243,6 +243,14 @@ pub struct CourtCertificateMeta<'a> {
     pub evidence_id: &'a str,
     pub operator: &'a str,
     pub source_description: &'a str,
+    /// Authoritative SHA-256 digest of the source disk image file (binds Chain of Custody to the exact input evidence).
+    pub source_sha256: Option<&'a str>,
+    /// 64-char hex Ed25519 public key used to seal `CaseManifest` (if Forensic Recovery Mode).
+    pub manifest_pubkey_hex: Option<&'a str>,
+    /// Human-readable signing key provenance (`Persistent Examiner Key` vs `Ephemeral Session Key`).
+    pub key_mode_label: Option<&'a str>,
+    /// SHA-256 head hash of the append-only audit log chain prior to certificate sealing.
+    pub audit_chain_head_hash: Option<&'a str>,
     pub generated_at_utc: &'a str,
     pub env_info: &'a ToolEnvironment,
 }
@@ -332,6 +340,10 @@ pub fn export_court_certificate_html(
          <tr><th>분석·복구 수행자</th><td>{}</td>\
              <th>확인서 생성 시각 (UTC)</th><td class=\"mono\">{}</td></tr>\n\
          <tr><th>원본 매체 / 이미지</th><td colspan=\"3\" class=\"mono\">{}</td></tr>\n\
+         <tr><th>원본 이미지 SHA-256</th><td colspan=\"3\" class=\"mono\">{}</td></tr>\n\
+         <tr><th>매니페스트 Ed25519 공개키</th><td class=\"mono\">{}</td>\
+             <th>서명 키 유형</th><td>{}</td></tr>\n\
+         <tr><th>감사 체인 직전 해시</th><td colspan=\"3\" class=\"mono\">{}</td></tr>\n\
          <tr><th>분석 도구 및 버전</th><td>{} v{}+{}</td>\
              <th>분석 호스트 OS</th><td>{} ({}, {})</td></tr>\n\
          <tr><th>실행 도구 자체 SHA-256</th><td colspan=\"3\" class=\"mono\">{}</td></tr>\n\
@@ -341,6 +353,16 @@ pub fn export_court_certificate_html(
         html_escape(meta.operator),
         html_escape(meta.generated_at_utc),
         html_escape(meta.source_description),
+        html_escape(
+            meta.source_sha256
+                .unwrap_or("N/A (Live Volume / Raw Physical Disk — Acquire CaseManifest 참조)")
+        ),
+        html_escape(
+            meta.manifest_pubkey_hex
+                .unwrap_or("N/A (일반 복구 모드 — 정식 봉인은 포렌식 복구 모드 사용)")
+        ),
+        html_escape(meta.key_mode_label.unwrap_or("N/A")),
+        html_escape(meta.audit_chain_head_hash.unwrap_or("N/A")),
         html_escape(&meta.env_info.tool_name),
         html_escape(&meta.env_info.tool_version),
         html_escape(&meta.env_info.git_commit_hash),

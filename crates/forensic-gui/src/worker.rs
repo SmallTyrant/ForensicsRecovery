@@ -174,6 +174,7 @@ pub fn execute_gui_job(request: GuiJobRequest, lang: UiLanguage) -> GuiJobOutcom
                 case_id,
                 evidence_id: String::from("EVID-001"),
                 write_blocker_used,
+                signing_key_file: None,
             };
             match execute_cli(
                 Cli { command: cmd },
@@ -325,6 +326,7 @@ pub fn execute_gui_job(request: GuiJobRequest, lang: UiLanguage) -> GuiJobOutcom
                 operator,
                 case_id,
                 evidence_id: String::from("EVID-001"),
+                signing_key_file: None,
             };
 
             match execute_cli(
@@ -404,6 +406,7 @@ pub fn execute_gui_job(request: GuiJobRequest, lang: UiLanguage) -> GuiJobOutcom
                 evidence_id: String::from("EVID-CLONE-001"),
                 metadata_dir: meta_dir.clone(),
                 wipe_tail,
+                signing_key_file: None,
             };
             match execute_cli(
                 Cli { command: cmd },

@@ -36,6 +36,108 @@ impl RawDiskInfo {
     }
 }
 
+/// Kernel-verified OS write-protection status probed independently from user checkboxes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OsWriteProtectionStatus {
+    /// OS kernel explicitly reported media/device is write-protected (`ERROR_WRITE_PROTECT` / `ro=1`).
+    KernelVerifiedReadOnly,
+    /// OS kernel explicitly reported media/device accepts writes (no active hardware/OS write block).
+    WritableMedia,
+    /// Source is a regular image file, or OS query was unavailable (e.g. non-physical path or access denied).
+    NonPhysicalFileOrUnavailable,
+}
+
+impl OsWriteProtectionStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::KernelVerifiedReadOnly => "kernel_verified_readonly",
+            Self::WritableMedia => "writable_media",
+            Self::NonPhysicalFileOrUnavailable => "non_physical_or_unavailable",
+        }
+    }
+}
+
+/// Independently queries the OS kernel to verify whether `device_path` is physically/logically
+/// write-protected (e.g. via a hardware forensic write blocker or OS read-only attribute).
+///
+/// - Windows: issues `IOCTL_DISK_IS_WRITABLE` on `\\.\PhysicalDriveN`; `ERROR_WRITE_PROTECT (19)` -> `KernelVerifiedReadOnly`.
+/// - Linux: reads `/sys/block/<name>/ro` (`1` -> `KernelVerifiedReadOnly`, `0` -> `WritableMedia`).
+/// - Regular image files or unsupported targets: returns `NonPhysicalFileOrUnavailable`.
+pub fn probe_os_device_write_protection(device_path: &str) -> OsWriteProtectionStatus {
+    #[cfg(windows)]
+    {
+        if !is_windows_physical_drive_path(device_path) {
+            return OsWriteProtectionStatus::NonPhysicalFileOrUnavailable;
+        }
+        probe_windows_disk_write_protection(device_path)
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let Some(name) = device_path.trim().strip_prefix("/dev/") else {
+            return OsWriteProtectionStatus::NonPhysicalFileOrUnavailable;
+        };
+        if !is_linux_whole_disk_name(name) {
+            return OsWriteProtectionStatus::NonPhysicalFileOrUnavailable;
+        }
+        let sys_ro = format!("/sys/block/{name}/ro");
+        match std::fs::read_to_string(sys_ro) {
+            Ok(v) if v.trim() == "1" => OsWriteProtectionStatus::KernelVerifiedReadOnly,
+            Ok(v) if v.trim() == "0" => OsWriteProtectionStatus::WritableMedia,
+            _ => OsWriteProtectionStatus::NonPhysicalFileOrUnavailable,
+        }
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = device_path;
+        OsWriteProtectionStatus::NonPhysicalFileOrUnavailable
+    }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn probe_windows_disk_write_protection(device_path: &str) -> OsWriteProtectionStatus {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::ERROR_WRITE_PROTECT;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+    use windows_sys::Win32::System::Ioctl::IOCTL_DISK_IS_WRITABLE;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(device_path)
+    else {
+        return OsWriteProtectionStatus::NonPhysicalFileOrUnavailable;
+    };
+
+    let mut bytes_returned: u32 = 0;
+    // SAFETY: `file` owns a valid read-only Win32 physical disk handle; `IOCTL_DISK_IS_WRITABLE`
+    // takes null input/output buffers with 0 lengths and writes returned count to `bytes_returned`.
+    let writable_ok = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            IOCTL_DISK_IS_WRITABLE,
+            std::ptr::null(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut bytes_returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if writable_ok != 0 {
+        OsWriteProtectionStatus::WritableMedia
+    } else if std::io::Error::last_os_error().raw_os_error() == Some(ERROR_WRITE_PROTECT as i32) {
+        OsWriteProtectionStatus::KernelVerifiedReadOnly
+    } else {
+        OsWriteProtectionStatus::NonPhysicalFileOrUnavailable
+    }
+}
+
 /// Checks if `path` matches a Windows raw physical disk device path (`\\.\PhysicalDriveN`).
 pub fn is_windows_physical_drive_path(path: &str) -> bool {
     let lower = path.trim().to_ascii_lowercase();

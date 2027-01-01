@@ -25,8 +25,9 @@ use forensic_fs::{detect_adapter, detect_adapter_with_mapfile, FsError, MapfileR
 use forensic_io::{
     acquire_image, clone_disk_to_disk, compute_target_fingerprint_token, enumerate_raw_disks,
     is_linux_whole_disk_name, is_macos_raw_whole_disk_name, is_windows_physical_drive_path,
-    open_forensic_image_or_file, validate_output_isolation, AcquireConfig, CloneConfig,
-    FileCloneTarget, IoError, Mapfile, RawDiskDevice, TailHandlingPolicy,
+    open_forensic_image_or_file, probe_os_device_write_protection, validate_output_isolation,
+    AcquireConfig, CloneConfig, FileCloneTarget, IoError, Mapfile, OsWriteProtectionStatus,
+    RawDiskDevice, TailHandlingPolicy,
 };
 use forensic_partition::{analyze_disk_partitions, HuntMode, PartitionError, PartitionSliceDevice};
 use serde::Serialize;
@@ -92,6 +93,12 @@ pub enum Commands {
     /// Lists connected physical disks with model, capacity, serial, and 8-char confirmation fingerprint token.
     ListDevices,
 
+    /// Generates a persistent examiner Ed25519 keypair (`<output>` secret key + `<output>.pub` public key).
+    Keygen {
+        #[arg(long)]
+        output: PathBuf,
+    },
+
     /// Acquires a read-only source disk/image into single or split RAW (.dd/.001...) + sidecars (.manifest.json, .mapfile.json, .sha256).
     Acquire {
         #[arg(long)]
@@ -110,6 +117,9 @@ pub enum Commands {
         evidence_id: String,
         #[arg(long)]
         write_blocker_used: bool,
+        /// Optional path to a persistent examiner Ed25519 64-char hex secret key file.
+        #[arg(long)]
+        signing_key_file: Option<PathBuf>,
     },
 
     /// Clones a read-only source onto a target device/file verified by 8-char `--confirm-target-id` and mandatory Read-back verification.
@@ -130,6 +140,9 @@ pub enum Commands {
         metadata_dir: Option<PathBuf>,
         #[arg(long)]
         wipe_tail: bool,
+        /// Optional path to a persistent examiner Ed25519 64-char hex secret key file.
+        #[arg(long)]
+        signing_key_file: Option<PathBuf>,
     },
 
     /// Scans an image or disk for MBR/EBR, Primary/Backup GPT, or hunted VBR/Superblocks (`--deep-sector-scan`).
@@ -164,6 +177,9 @@ pub enum Commands {
         case_id: String,
         #[arg(long, default_value = "EVID-001")]
         evidence_id: String,
+        /// Optional path to a persistent examiner Ed25519 64-char hex secret key file.
+        #[arg(long)]
+        signing_key_file: Option<PathBuf>,
     },
 
     /// Verifies an append-only `.jsonl` hash-chain audit log against its sealed `CaseManifest` (and optional Ed25519 `--pubkey`).
@@ -231,6 +247,8 @@ struct RecoverEndAuditPayload {
     total_artifacts: usize,
     carve_enabled: bool,
     carve_scope: String,
+    source_image_sha256: Option<String>,
+    key_mode: String,
 }
 
 /// Executes a parsed [`Cli`] command and returns its formatted human-readable report string.
@@ -259,6 +277,35 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
             Ok(out)
         }
 
+        Commands::Keygen { output } => {
+            if let Some(parent) = output.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent)?;
+                }
+            }
+            let kp = Ed25519KeyPair::generate()?;
+            let secret_hex = kp.secret_key_hex();
+            let pub_hex = kp.public_key_hex();
+            fs::write(&output, format!("{secret_hex}\n"))?;
+            let mut pub_os = output.as_os_str().to_os_string();
+            pub_os.push(".pub");
+            let pub_path = PathBuf::from(pub_os);
+            fs::write(&pub_path, format!("{pub_hex}\n"))?;
+
+            let mut out = String::from("=== Persistent Examiner Ed25519 Keypair Generated ===\n");
+            out.push_str(&format!(
+                "Secret Key File (KEEP PRIVATE): {}\n",
+                output.display()
+            ));
+            out.push_str(&format!(
+                "Public Key File (SHARE/REGISTER): {}\n",
+                pub_path.display()
+            ));
+            out.push_str(&format!("Public Key Hex: {pub_hex}\n"));
+            out.push_str(&footer);
+            Ok(out)
+        }
+
         Commands::Acquire {
             source,
             output,
@@ -268,19 +315,41 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
             case_id,
             evidence_id,
             write_blocker_used,
+            signing_key_file,
         } => {
             let src_dev = open_readonly_source_device(&source)?;
+            let os_wp = probe_os_device_write_protection(&source.display().to_string());
+            let wp_warning =
+                if write_blocker_used && os_wp == OsWriteProtectionStatus::WritableMedia {
+                    "; WARNING_DECLARED_BLOCKER_BUT_OS_REPORTS_WRITABLE"
+                } else {
+                    ""
+                };
+            let signing_key = match signing_key_file {
+                Some(ref p) => Some(Ed25519KeyPair::from_secret_file(p)?),
+                None => None,
+            };
+
             let mut cfg = AcquireConfig::new(case_id, evidence_id, operator, output);
             cfg.source_path_hint = Some(source);
             cfg.split_size_bytes = split_bytes;
             cfg.verify_after_write = verify_after_write;
             cfg.cli_args = raw_cli_args;
-            cfg.notes = Some(format!("hardware_write_blocker_used={write_blocker_used}"));
+            cfg.signing_key = signing_key;
+            cfg.notes = Some(format!(
+                "hardware_write_blocker_declared={write_blocker_used}; os_write_protection_probe={}{wp_warning}",
+                os_wp.as_str()
+            ));
 
             let report = acquire_image(src_dev.as_ref(), cfg)?;
             let mut out = String::from("=== Forensic Image Acquisition Complete ===\n");
             out.push_str(&format!("Total Bytes: {}\n", report.total_bytes));
             out.push_str(&format!("Segments Written: {}\n", report.image_paths.len()));
+            out.push_str(&format!(
+                "Write-Protection Probe: {} (UserDeclared={}{wp_warning})\n",
+                os_wp.as_str(),
+                write_blocker_used
+            ));
             out.push_str(&format!(
                 "Pass 1 Bad Bytes: {} | Pass 2 Patched Bytes: {} | Remaining Bad Bytes: {}\n",
                 report.pass1_bad_bytes, report.pass2_patched_bytes, report.final_bad_bytes
@@ -311,6 +380,7 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
             evidence_id,
             metadata_dir,
             wipe_tail,
+            signing_key_file,
         } => {
             if looks_like_os_raw_device(&target) {
                 return Err(CliError::InvalidUsage(String::from(
@@ -342,6 +412,10 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
                 CloneConfig::new(case_id, evidence_id, operator, confirm_target_id, meta_dir);
             cfg.source_path_hint = Some(source);
             cfg.cli_args = raw_cli_args;
+            cfg.signing_key = match signing_key_file {
+                Some(ref p) => Some(Ed25519KeyPair::from_secret_file(p)?),
+                None => None,
+            };
             cfg.tail_policy = if wipe_tail {
                 TailHandlingPolicy::ZeroWiped
             } else {
@@ -472,8 +546,27 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
             operator,
             case_id,
             evidence_id,
+            signing_key_file,
         } => {
             let dev = open_readonly_source_device(&input)?;
+            let source_image_sha256 = if !looks_like_os_raw_device(&input) && input.is_file() {
+                Some(compute_file_sha256(&input)?)
+            } else {
+                None
+            };
+            let (session_kp, key_mode_code, key_mode_label) = match signing_key_file {
+                Some(ref key_path) => (
+                    Ed25519KeyPair::from_secret_file(key_path)?,
+                    "persistent_examiner_key",
+                    "Persistent Examiner Key (사전 등록 감정인 개인키)",
+                ),
+                None => (
+                    Ed25519KeyPair::generate()?,
+                    "ephemeral_session_key",
+                    "Ephemeral Session Key (세션 일회용 키 — 현장 공증/봉인 필요)",
+                ),
+            };
+            let session_pubkey_hex = session_kp.public_key_hex();
 
             // Enforce source/output isolation on output_dir and all export files BEFORE writing anything
             validate_output_isolation(dev.device_id(), Some(&input), &output_dir)?;
@@ -780,6 +873,7 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
             let cert_html_path = output_dir.join("evidence_certificate.html");
             let cert_utc = current_utc_iso8601();
             let src_desc = input.display().to_string();
+            let audit_head_before_cert = audit.last_event_hash().to_string();
             export_court_certificate_html(
                 &cert_html_path,
                 &CourtCertificateMeta {
@@ -787,6 +881,10 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
                     evidence_id: &evidence_id,
                     operator: &operator,
                     source_description: &src_desc,
+                    source_sha256: source_image_sha256.as_deref(),
+                    manifest_pubkey_hex: Some(&session_pubkey_hex),
+                    key_mode_label: Some(key_mode_label),
+                    audit_chain_head_hash: Some(&audit_head_before_cert),
                     generated_at_utc: &cert_utc,
                     env_info: &env_info,
                 },
@@ -817,15 +915,26 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
                     total_artifacts: all_artifacts.len(),
                     carve_enabled: carve,
                     carve_scope: String::from(scope_label),
+                    source_image_sha256: source_image_sha256.clone(),
+                    key_mode: String::from(key_mode_code),
                 },
             )?;
 
+            let notes_line = match &source_image_sha256 {
+                Some(sha) => format!(
+                    "Recovered {} artifacts; source_sha256={sha}; key_mode={key_mode_code}",
+                    all_artifacts.len()
+                ),
+                None => format!(
+                    "Recovered {} artifacts; key_mode={key_mode_code}",
+                    all_artifacts.len()
+                ),
+            };
             let mut manifest = audit.build_manifest(
                 current_utc_iso8601(),
-                Some(format!("Recovered {} artifacts", all_artifacts.len())),
+                Some(notes_line),
                 exported_artifact_hashes,
             )?;
-            let session_kp = Ed25519KeyPair::generate()?;
             let sig = sign_manifest(&mut manifest, &session_kp)?;
             fs::write(&manifest_path, serde_json::to_string_pretty(&manifest)?)?;
             let pubkey_path = output_dir.join("recover.manifest.json.pubkey.hex");

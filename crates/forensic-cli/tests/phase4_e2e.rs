@@ -511,3 +511,156 @@ fn end_to_end_acquire_scan_recover_exports_and_verify_audit_tamper_detection() -
 
     Ok(())
 }
+
+#[test]
+fn legal_admissibility_patches_persistent_key_exports_deletion_source_hash_cert_and_write_probe(
+) -> TestResult {
+    use forensic_audit::Ed25519KeyPair;
+    use forensic_io::{probe_os_device_write_protection, OsWriteProtectionStatus};
+
+    let tmp = TempDir::new()?;
+    let (disk_bytes, _, _, _, _) = build_e2e_synthetic_disk();
+    let src_img = tmp.path().join("raw_evidence.dd");
+    fs::write(&src_img, &disk_bytes)?;
+    let src_sha256 = compute_file_sha256(&src_img)?;
+
+    // 1. OS write-protection probe on a regular file reports NonPhysicalFileOrUnavailable
+    assert_eq!(
+        probe_os_device_write_protection(&src_img.display().to_string()),
+        OsWriteProtectionStatus::NonPhysicalFileOrUnavailable
+    );
+
+    // 2. Generate a persistent examiner Ed25519 keypair via `keygen`
+    let key_file = tmp.path().join("examiner_ed25519.key");
+    let keygen_out = run_from_os_args([
+        "forensic-cli",
+        "keygen",
+        "--output",
+        &key_file.display().to_string(),
+    ])?;
+    assert!(keygen_out.contains("Persistent Examiner Ed25519 Keypair Generated"));
+    assert!(key_file.is_file());
+    let pub_file = tmp.path().join("examiner_ed25519.key.pub");
+    assert!(pub_file.is_file());
+    let expected_pub = fs::read_to_string(&pub_file)?.trim().to_string();
+    let loaded_kp = Ed25519KeyPair::from_secret_file(&key_file)?;
+    assert_eq!(loaded_kp.public_key_hex(), expected_pub);
+
+    // 3. Acquire with persistent examiner signing key + write-blocker probe
+    let acq_out = tmp.path().join("acq").join("sealed.dd");
+    let acq_text = run_from_os_args([
+        "forensic-cli",
+        "acquire",
+        "--source",
+        &src_img.display().to_string(),
+        "--output",
+        &acq_out.display().to_string(),
+        "--write-blocker-used",
+        "--signing-key-file",
+        &key_file.display().to_string(),
+        "--case-id",
+        "CASE-COURT-2027",
+        "--operator",
+        "examiner_kim",
+    ])?;
+    assert!(acq_text.contains("Write-Protection Probe: non_physical_or_unavailable"));
+
+    let acq_manifest_path = tmp.path().join("acq").join("sealed.dd.manifest.json");
+    let acq_manifest: CaseManifest =
+        serde_json::from_str(&fs::read_to_string(&acq_manifest_path)?)?;
+    assert_eq!(
+        acq_manifest
+            .signature
+            .as_ref()
+            .map(|s| s.public_key_hex.as_str()),
+        Some(expected_pub.as_str())
+    );
+    let acq_notes = acq_manifest.case_info.notes.as_deref().unwrap_or("");
+    assert!(acq_notes.contains("key_mode=persistent_examiner_key"));
+    assert!(acq_notes.contains("hardware_write_blocker_declared=true"));
+    assert!(acq_notes.contains("os_write_protection_probe=non_physical_or_unavailable"));
+
+    // Verify real-time audit log timestamps exist and acquire verifies with persistent public key
+    let acq_audit_path = tmp.path().join("acq").join("sealed.dd.audit.jsonl");
+    let verify_acq = run_from_os_args([
+        "forensic-cli",
+        "verify-audit",
+        "--audit-log",
+        &acq_audit_path.display().to_string(),
+        "--manifest",
+        &acq_manifest_path.display().to_string(),
+        "--pubkey",
+        &expected_pub,
+    ])?;
+    assert!(verify_acq.contains("PASSED"));
+
+    // 4. Recover with persistent examiner key + exports CSV/SQLite + inspect Court HTML Certificate
+    let rec_dir = tmp.path().join("recovered_court");
+    let csv_path = rec_dir.join("artifacts.csv");
+    let sqlite_path = rec_dir.join("artifacts.sqlite");
+    let _rec_text = run_from_os_args([
+        "forensic-cli",
+        "recover",
+        "--input",
+        &acq_out.display().to_string(),
+        "--output-dir",
+        &rec_dir.display().to_string(),
+        "--export-csv",
+        &csv_path.display().to_string(),
+        "--export-sqlite",
+        &sqlite_path.display().to_string(),
+        "--signing-key-file",
+        &key_file.display().to_string(),
+        "--case-id",
+        "CASE-COURT-2027",
+        "--operator",
+        "examiner_kim",
+    ])?;
+
+    let cert_html = fs::read_to_string(rec_dir.join("evidence_certificate.html"))?;
+    assert!(
+        cert_html.contains(&src_sha256),
+        "evidence_certificate.html must bind the authoritative source image SHA-256"
+    );
+    assert!(
+        cert_html.contains(&expected_pub),
+        "evidence_certificate.html must embed the manifest Ed25519 public key"
+    );
+    assert!(
+        cert_html.contains("Persistent Examiner Key"),
+        "evidence_certificate.html must state persistent examiner key provenance"
+    );
+
+    let rec_audit = rec_dir.join("recover.audit.jsonl");
+    let rec_manifest = rec_dir.join("recover.manifest.json");
+    let ver_ok = run_from_os_args([
+        "forensic-cli",
+        "verify-audit",
+        "--audit-log",
+        &rec_audit.display().to_string(),
+        "--manifest",
+        &rec_manifest.display().to_string(),
+        "--pubkey",
+        &expected_pub,
+    ])?;
+    assert!(ver_ok.contains("PASSED"));
+
+    // 5. Deleting a sealed `exports/` file (`artifacts.csv`) MUST now fail `verify-audit`!
+    fs::remove_file(&csv_path)?;
+    let ver_after_csv_delete = run_from_os_args([
+        "forensic-cli",
+        "verify-audit",
+        "--audit-log",
+        &rec_audit.display().to_string(),
+        "--manifest",
+        &rec_manifest.display().to_string(),
+        "--pubkey",
+        &expected_pub,
+    ]);
+    assert!(
+        ver_after_csv_delete.is_err(),
+        "deleting sealed exports/artifacts.csv MUST be rejected by verify-audit!"
+    );
+
+    Ok(())
+}

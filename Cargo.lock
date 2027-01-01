@@ -1094,7 +1094,7 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "forensic-audit"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "ed25519-dalek",
  "forensic-core",
@@ -1110,7 +1110,7 @@ dependencies = [
 
 [[package]]
 name = "forensic-carver"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "aho-corasick",
  "forensic-core",
@@ -1126,7 +1126,7 @@ dependencies = [
 
 [[package]]
 name = "forensic-cli"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "clap",
  "forensic-audit",
@@ -1146,7 +1146,7 @@ dependencies = [
 
 [[package]]
 name = "forensic-core"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "serde",
  "thiserror 2.0.27",
@@ -1154,7 +1154,7 @@ dependencies = [
 
 [[package]]
 name = "forensic-fs"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "forensic-core",
  "forensic-io",
@@ -1167,7 +1167,7 @@ dependencies = [
 
 [[package]]
 name = "forensic-gui"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "eframe",
  "forensic-audit",
@@ -1188,7 +1188,7 @@ dependencies = [
 
 [[package]]
 name = "forensic-io"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "flate2",
  "forensic-audit",
@@ -1206,7 +1206,7 @@ dependencies = [
 
 [[package]]
 name = "forensic-partition"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "forensic-core",
  "forensic-io",
