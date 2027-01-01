@@ -468,6 +468,7 @@ pub fn execute_gui_job(request: GuiJobRequest, lang: UiLanguage) -> GuiJobOutcom
             let clean_pk = pubkey
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
+            let used_external_pubkey = clean_pk.is_some();
             let cmd = Commands::VerifyAudit {
                 audit_log,
                 manifest,
@@ -478,15 +479,26 @@ pub fn execute_gui_job(request: GuiJobRequest, lang: UiLanguage) -> GuiJobOutcom
                 vec![String::from("forensic-gui"), String::from("verify-audit")],
             ) {
                 Ok(report) => {
-                    let headline = match lang {
-                        UiLanguage::Korean => String::from(
-                            "검증 통과: 해시 체인 변조나 꼬리 절단(Tail Truncation)이 없습니다.",
+                    let embedded_only_warn =
+                        !used_external_pubkey && report.contains("EMBEDDED_MANIFEST_PUBKEY_ONLY");
+                    let headline = match (lang, embedded_only_warn) {
+                        (UiLanguage::Korean, false) => String::from(
+                            "검증 통과: 외부 신뢰 공개키 서명·해시 체인·디스크 실물 파일 변조가 없습니다.",
                         ),
-                        UiLanguage::English => String::from(
-                            "Verification PASSED: No hash-chain tampering or tail truncation detected.",
+                        (UiLanguage::Korean, true) => String::from(
+                            "검증 통과 (주의: 공개키 미지정 — 매니페스트 내장 키로만 대조됨, 별도 보관된 신뢰 공개키 입력 권장)",
                         ),
-                        UiLanguage::Japanese => String::from(
-                            "検証合格：ハッシュチェーンの改ざんや末尾切断（Tail Truncation）はありません。",
+                        (UiLanguage::English, false) => String::from(
+                            "Verification PASSED: External trusted public key, hash chain, and sealed disk files match.",
+                        ),
+                        (UiLanguage::English, true) => String::from(
+                            "Verification PASSED (Warning: verified with manifest-embedded key only — provide trusted external pubkey).",
+                        ),
+                        (UiLanguage::Japanese, false) => String::from(
+                            "検証合格：外部信頼公開鍵の署名・ハッシュチェーン・実ファイルに改ざんはありません。",
+                        ),
+                        (UiLanguage::Japanese, true) => String::from(
+                            "検証合格（注意：公開鍵未指定のためマニフェスト内蔵鍵のみで照合 — 別途保管の信頼公開鍵の入力を推奨）",
                         ),
                     };
                     GuiJobOutcome {

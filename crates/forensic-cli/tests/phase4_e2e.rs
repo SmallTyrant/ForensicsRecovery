@@ -631,35 +631,137 @@ fn legal_admissibility_patches_persistent_key_exports_deletion_source_hash_cert_
         "evidence_certificate.html must state persistent examiner key provenance"
     );
 
-    let rec_audit = rec_dir.join("recover.audit.jsonl");
-    let rec_manifest = rec_dir.join("recover.manifest.json");
+    // 4a. Copy entire recovered folder to a completely different directory & delete original -> portability PASS!
+    let moved_dir = tmp.path().join("moved_evidence_copy");
+    fs::create_dir_all(moved_dir.join("files"))?;
+    for entry in fs::read_dir(&rec_dir)? {
+        let entry = entry?;
+        let p = entry.path();
+        if p.is_file() {
+            fs::copy(&p, moved_dir.join(entry.file_name()))?;
+        }
+    }
+    for entry in fs::read_dir(rec_dir.join("files"))? {
+        let entry = entry?;
+        let p = entry.path();
+        if p.is_file() {
+            fs::copy(&p, moved_dir.join("files").join(entry.file_name()))?;
+        }
+    }
+    fs::remove_dir_all(&rec_dir)?;
+
+    let moved_audit = moved_dir.join("recover.audit.jsonl");
+    let moved_manifest = moved_dir.join("recover.manifest.json");
+
+    // 4b. Pubkey branch ①: matching external trusted pubkey -> PASS (EXTERNAL_TRUSTED_PUBKEY)
     let ver_ok = run_from_os_args([
         "forensic-cli",
         "verify-audit",
         "--audit-log",
-        &rec_audit.display().to_string(),
+        &moved_audit.display().to_string(),
         "--manifest",
-        &rec_manifest.display().to_string(),
+        &moved_manifest.display().to_string(),
         "--pubkey",
         &expected_pub,
     ])?;
     assert!(ver_ok.contains("PASSED"));
+    assert!(ver_ok.contains("EXTERNAL_TRUSTED_PUBKEY"));
 
-    // 5. Deleting a sealed `exports/` file (`artifacts.csv`) MUST now fail `verify-audit`!
-    fs::remove_file(&csv_path)?;
+    // 4c. Pubkey branch ②: 1-char flipped pubkey -> FAIL
+    let mut bad_pub_chars: Vec<char> = expected_pub.chars().collect();
+    bad_pub_chars[0] = if bad_pub_chars[0] == 'a' { 'b' } else { 'a' };
+    let bad_pub: String = bad_pub_chars.into_iter().collect();
+    let ver_bad_pub = run_from_os_args([
+        "forensic-cli",
+        "verify-audit",
+        "--audit-log",
+        &moved_audit.display().to_string(),
+        "--manifest",
+        &moved_manifest.display().to_string(),
+        "--pubkey",
+        &bad_pub,
+    ]);
+    assert!(
+        ver_bad_pub.is_err(),
+        "1-char wrong --pubkey MUST fail verify-audit"
+    );
+
+    // 4d. Pubkey branch ③: omitted --pubkey -> PASS with explicit EMBEDDED_MANIFEST_PUBKEY_ONLY WARNING
+    let ver_no_pub = run_from_os_args([
+        "forensic-cli",
+        "verify-audit",
+        "--audit-log",
+        &moved_audit.display().to_string(),
+        "--manifest",
+        &moved_manifest.display().to_string(),
+    ])?;
+    assert!(ver_no_pub.contains("PASSED"));
+    assert!(ver_no_pub.contains("EMBEDDED_MANIFEST_PUBKEY_ONLY"));
+    assert!(ver_no_pub.contains("WARNING:"));
+
+    // 4e. 1-byte tamper inside `evidence_certificate.html` -> FAIL, then restore -> PASS
+    let moved_cert = moved_dir.join("evidence_certificate.html");
+    let orig_cert_bytes = fs::read(&moved_cert)?;
+    let mut tampered_cert = orig_cert_bytes.clone();
+    if let Some(pos) = String::from_utf8_lossy(&tampered_cert).find(&src_sha256) {
+        tampered_cert[pos] = if tampered_cert[pos] == b'a' {
+            b'b'
+        } else {
+            b'a'
+        };
+    }
+    fs::write(&moved_cert, &tampered_cert)?;
+    let ver_cert_tamper = run_from_os_args([
+        "forensic-cli",
+        "verify-audit",
+        "--audit-log",
+        &moved_audit.display().to_string(),
+        "--manifest",
+        &moved_manifest.display().to_string(),
+        "--pubkey",
+        &expected_pub,
+    ]);
+    assert!(
+        ver_cert_tamper.is_err(),
+        "1-byte hash tamper in evidence_certificate.html MUST fail verify-audit"
+    );
+    fs::write(&moved_cert, &orig_cert_bytes)?;
+
+    // 5. Deleting sealed `exports/` files (`artifacts.csv` and `artifacts.sqlite`) MUST fail `verify-audit`!
+    let moved_csv = moved_dir.join("artifacts.csv");
+    let orig_csv = fs::read(&moved_csv)?;
+    fs::remove_file(&moved_csv)?;
     let ver_after_csv_delete = run_from_os_args([
         "forensic-cli",
         "verify-audit",
         "--audit-log",
-        &rec_audit.display().to_string(),
+        &moved_audit.display().to_string(),
         "--manifest",
-        &rec_manifest.display().to_string(),
+        &moved_manifest.display().to_string(),
         "--pubkey",
         &expected_pub,
     ]);
     assert!(
         ver_after_csv_delete.is_err(),
         "deleting sealed exports/artifacts.csv MUST be rejected by verify-audit!"
+    );
+    fs::write(&moved_csv, &orig_csv)?;
+
+    let moved_sqlite = moved_dir.join("artifacts.sqlite");
+    fs::remove_file(&moved_sqlite)?;
+    let ver_after_sqlite_delete = run_from_os_args([
+        "forensic-cli",
+        "verify-audit",
+        "--audit-log",
+        &moved_audit.display().to_string(),
+        "--manifest",
+        &moved_manifest.display().to_string(),
+        "--pubkey",
+        &expected_pub,
+    ]);
+    assert!(
+        ver_after_sqlite_delete.is_err(),
+        "deleting sealed exports/artifacts.sqlite MUST be rejected by verify-audit!"
     );
 
     Ok(())

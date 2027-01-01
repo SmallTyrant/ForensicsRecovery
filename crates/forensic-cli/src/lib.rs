@@ -971,6 +971,20 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
                 report.signature_verified,
                 verified_disk_files
             ));
+            if pubkey.is_some() {
+                out.push_str(
+                    "Signature Trust Mode: EXTERNAL_TRUSTED_PUBKEY (verified against caller-supplied --pubkey)\n",
+                );
+            } else if parsed_manifest.signature.is_some() {
+                out.push_str(
+                    "Signature Trust Mode: EMBEDDED_MANIFEST_PUBKEY_ONLY\n\
+                     WARNING: --pubkey was not supplied; signature was verified only against the manifest's self-embedded public key (supply an independently stored trusted --pubkey to prevent rogue re-signing).\n",
+                );
+            } else {
+                out.push_str(
+                    "Signature Trust Mode: UNSIGNED (manifest contains no Ed25519 signature)\n",
+                );
+            }
             out.push_str(&format!("Last Event Hash: {}\n", report.last_event_hash));
             out.push_str(&footer);
             Ok(out)
