@@ -2173,6 +2173,70 @@ impl ForensicGuiApp {
                         },
                     );
                 }
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                let (restore_btn_label, restore_pick_csv_label, restore_hint, restore_progress) =
+                    if t.btn_run_recover.contains("복구") {
+                        (
+                            "📁 원래 폴더 구조로 별도 복사",
+                            "다른 artifacts.csv 선택...",
+                            "원본 증적(recovered/)은 수정하지 않고 별도 폴더로만 복사합니다.",
+                            "원래 폴더 구조로 복사 중...",
+                        )
+                    } else if t.btn_run_recover.contains("復元") {
+                        (
+                            "📁 元のフォルダ構造で別コピー",
+                            "別の artifacts.csv を選択...",
+                            "元の証跡(recovered/)は変更せず、別フォルダへコピーします。",
+                            "元のフォルダ構造へコピー中...",
+                        )
+                    } else {
+                        (
+                            "📁 Copy to Original Folder Structure",
+                            "Pick another artifacts.csv...",
+                            "Keeps the sealed recovered/ folder untouched and copies to a separate folder.",
+                            "Copying to original folder structure...",
+                        )
+                    };
+
+                let mut picked_csv: Option<PathBuf> = None;
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(restore_btn_label).clicked() {
+                        let out_dir = self.recover_output_dir.trim();
+                        let default_csv = (!out_dir.is_empty())
+                            .then(|| PathBuf::from(out_dir).join("artifacts.csv"))
+                            .filter(|p| p.is_file());
+                        picked_csv = default_csv.or_else(|| {
+                            rfd::FileDialog::new()
+                                .add_filter("Artifacts CSV", &["csv"])
+                                .pick_file()
+                        });
+                    }
+                    if ui.button(restore_pick_csv_label).clicked() {
+                        picked_csv = rfd::FileDialog::new()
+                            .add_filter("Artifacts CSV", &["csv"])
+                            .pick_file();
+                    }
+                });
+                ui.label(RichText::new(restore_hint).size(11.8).color(TEXT_MUTED));
+
+                if let Some((artifacts_csv, restore_dir)) = picked_csv.and_then(|csv| {
+                    rfd::FileDialog::new()
+                        .pick_folder()
+                        .map(|dir| (csv, dir))
+                }) {
+                    self.spawn_job(
+                        ctx,
+                        restore_progress,
+                        GuiJobRequest::RestoreTree {
+                            artifacts_csv,
+                            restore_dir,
+                            include_partial: true,
+                        },
+                    );
+                }
             });
     }
 

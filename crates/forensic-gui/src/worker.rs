@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use forensic_cli::{execute_cli, Cli, CliCarveScope, Commands};
-use forensic_core::ArtifactRecord;
+use forensic_core::{restore_original_tree, ArtifactRecord, RestoreTreeOptions};
 use forensic_io::{compute_target_fingerprint_token, enumerate_raw_disks, RawDiskInfo};
 
 use crate::i18n::UiLanguage;
@@ -65,6 +65,11 @@ pub enum GuiJobRequest {
         pubkey: Option<String>,
         tsr: Option<PathBuf>,
         tsa_ca: Option<PathBuf>,
+    },
+    RestoreTree {
+        artifacts_csv: PathBuf,
+        restore_dir: PathBuf,
+        include_partial: bool,
     },
 }
 
@@ -534,6 +539,81 @@ pub fn execute_gui_job(request: GuiJobRequest, lang: UiLanguage) -> GuiJobOutcom
                         UiLanguage::Japanese => {
                             format!("整合性検証に失敗しました（改ざんまたは不一致を検知）: {err}")
                         }
+                    };
+                    GuiJobOutcome {
+                        title: String::from(title),
+                        success: false,
+                        headline,
+                        detail_log: err.to_string(),
+                        openable_folder: None,
+                        devices: Vec::new(),
+                        recovered_artifacts: Vec::new(),
+                    }
+                }
+            }
+        }
+
+        GuiJobRequest::RestoreTree {
+            artifacts_csv,
+            restore_dir,
+            include_partial,
+        } => {
+            let title = match lang {
+                UiLanguage::Korean => "원래 폴더 구조로 별도 복사",
+                UiLanguage::English => "Copy to Original Folder Tree",
+                UiLanguage::Japanese => "元のフォルダ構造で別コピー",
+            };
+            let opts = RestoreTreeOptions { include_partial };
+            match restore_original_tree(&artifacts_csv, &restore_dir, &opts, None, |_, _| {}) {
+                Ok(summary) => {
+                    let headline = match lang {
+                        UiLanguage::Korean => format!(
+                            "복사 완료: 총 {}개 (부분 복구 {}개 포함) · 제외 {}개 · 실패 {}개 — 원본 증적(recovered/)은 변경되지 않았습니다.",
+                            summary.copied_count,
+                            summary.partial_count,
+                            summary.skipped_count,
+                            summary.failed_count
+                        ),
+                        UiLanguage::English => format!(
+                            "Copy complete: {} copied ({} partial included) · {} skipped · {} failed — original evidence (recovered/) untouched.",
+                            summary.copied_count,
+                            summary.partial_count,
+                            summary.skipped_count,
+                            summary.failed_count
+                        ),
+                        UiLanguage::Japanese => format!(
+                            "コピー完了：合計 {} 件（部分復元 {} 件含む）・除外 {} 件・失敗 {} 件 — 元の証拠（recovered/）は未変更です。",
+                            summary.copied_count,
+                            summary.partial_count,
+                            summary.skipped_count,
+                            summary.failed_count
+                        ),
+                    };
+                    let detail_log = format!(
+                        "Source CSV: {}\nTarget Restore Dir: {}\nInclude Partial: {}\nCopied: {}\nPartial Included: {}\nSkipped (Filtered): {}\nFailed: {}\nOriginal Evidence Mutated: false (Copy-Only)",
+                        artifacts_csv.display(),
+                        summary.restore_dir.display(),
+                        include_partial,
+                        summary.copied_count,
+                        summary.partial_count,
+                        summary.skipped_count,
+                        summary.failed_count
+                    );
+                    GuiJobOutcome {
+                        title: String::from(title),
+                        success: summary.failed_count == 0,
+                        headline,
+                        detail_log,
+                        openable_folder: Some(summary.restore_dir),
+                        devices: Vec::new(),
+                        recovered_artifacts: Vec::new(),
+                    }
+                }
+                Err(err) => {
+                    let headline = match lang {
+                        UiLanguage::Korean => format!("별도 복사 차단/실패: {err}"),
+                        UiLanguage::English => format!("Folder tree copy blocked/failed: {err}"),
+                        UiLanguage::Japanese => format!("別コピーが遮断または失敗しました: {err}"),
                     };
                     GuiJobOutcome {
                         title: String::from(title),

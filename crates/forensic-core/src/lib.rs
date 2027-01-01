@@ -10,6 +10,7 @@ pub mod error;
 pub mod fs;
 pub mod path_safety;
 pub mod progress;
+pub mod restore_tree;
 pub mod status;
 
 pub use artifact::{ArtifactRecord, ArtifactRecordInit};
@@ -28,6 +29,10 @@ pub use path_safety::{
 pub use progress::{
     current_progress_tracker, install_thread_progress_tracker, report_progress_bps,
     report_progress_stage, report_progress_units, ProgressTracker, ThreadProgressGuard,
+};
+pub use restore_tree::{
+    build_restored_relative_path, is_same_or_subpath, restore_original_tree,
+    sanitize_restore_segment, to_long_path, RestoreTreeOptions, RestoreTreeSummary,
 };
 pub use status::{
     compute_coverage_bps, evaluate_recovery_status, format_coverage_percent, RecoveryStatus,
