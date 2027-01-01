@@ -13,9 +13,10 @@ A pure-Rust digital forensics acquisition, recovery, carving, and cryptographic 
 4. [Forensic Recovery Mode: Step-by-Step Guide & Restoring Original Folder Trees](#4-forensic-recovery-mode-step-by-step-guide--restoring-original-folder-trees)
 5. [Imaging & Recovering a Corrupted MBR / RAW Partition Disk](#5-imaging--recovering-a-corrupted-mbr--raw-partition-disk)
 6. [Building & Running (GUI & CLI)](#6-building--running-gui--cli)
-7. [CLI Subcommand Reference](#7-cli-subcommand-reference)
-8. [Workspace Architecture](#8-workspace-architecture)
-9. [Supported Scope, License & Legal Scope Notice](#9-supported-scope-license--legal-scope-notice)
+7. [GUI Usage Guide (`forensic-gui.exe`)](#7-gui-usage-guide-forensic-guiexe)
+8. [CLI Subcommand Reference & Verifying Integrity in the GUI](#8-cli-subcommand-reference--verifying-integrity-in-the-gui)
+9. [Workspace Architecture](#9-workspace-architecture)
+10. [Supported Scope, License & Legal Scope Notice](#10-supported-scope-license--legal-scope-notice)
 
 ---
 
@@ -174,7 +175,30 @@ cargo build --release
 
 ---
 
-## 7. CLI Subcommand Reference
+## 7. GUI Usage Guide (`forensic-gui.exe`)
+
+`forensic-gui.exe` lets you run every imaging, recovery, live preview, and cryptographic verification workflow using point-and-click cards without typing CLI commands.
+
+- **Privilege Note:** Standard user privileges are sufficient for analyzing image files (`.dd`/`.E01`/`.001`) and `$Recycle.Bin` recovery. For direct physical disk imaging (`\\.\PhysicalDriveN`) or raw volume deleted-file scanning on Windows, right-click `forensic-gui.exe` and choose **Run as Administrator**.
+- **Contextual `[?]` Help Buttons:** Click the `[?]` button at the right end of any top tab or form button to open a detailed guide explaining what the action performs, its read-only safety guarantees, and its outputs.
+- **Immediate Cancellation (`■ Cancel`):** Every long-running job displays a live elapsed timer and a **`■ Cancel`** button that cooperatively stops imaging, cloning, parallel carving, and recovery threads immediately.
+
+### Screen-by-Screen Guide
+
+| Top Tab | How to Use |
+| :--- | :--- |
+| **Home** | Click any of the 6 task cards to jump straight into that workflow. |
+| **Recover** | Switch between **Standard Recovery** and **Forensic Recovery**:<br>• **Standard Recovery:** Click a mounted drive or **`Select from Image (.dd/.E01/.001)`** → check the **Survival Traffic Light** (`● High` / `▲ Suspect` / `■ Lost/0`) → click **`Preview`** on any row to inspect image thumbnails, UTF-8/UTF-16 text, and 256-byte Hex+ASCII read-only before recovery → check desired files → choose an output folder on a different drive (same-drive selection is blocked live) → toggle **`Preserve original folder tree`** and **`Generate printable Court / Evidence Hash Certificate (HTML)`** → click **`▶ Recover Selected Files`** and review color-coded badges (`✓ Hash Match` Green / `⚠ Overwritten/Warn` Amber / `✗ Failed` Red). If 0 FS entries are found, click **`🔍 Switch to Full-Disk Forensic Carving`** to jump directly to full-disk carving.<br>• **Forensic Recovery:** Pick source image (`.dd`/`.E01`/`.001`), output folder, and optional `.mapfile.json` → check carving & report options → click **`▶ Start Recovery`** → search/filter results by 7-state recovery status and click **`📂 Open Output Folder`**. |
+| **Imaging** | Pick a file source or click **`Find Physical Disk`** → choose a destination `.dd` path on a different drive → optionally enable split segments (`.001`, `.002`...) and post-write verification → click **`▶ Start Imaging`**. |
+| **Scan** | Select an image/device, optionally check **`Deep 512-byte sector scan`**, and click **`▶ Run Volume Scan`** to inspect MBR/EBR, Backup GPT CRC32 recovery, hidden volumes, and encrypted volume headers (`BitLocker`/`LUKS`/`APFS`). |
+| **Clone** | Pick source and target, click **`Look Up Token`** to copy the target's 8-character fingerprint token, paste it, and click **`▶ Run Clone & Read-back Verify`**. |
+| **Devices** | View connected physical drives, models, capacities, serials, and 8-char confirmation tokens. Click **`Select for Imaging`** to send a drive path straight to **Imaging**, or **`Copy Token`** to copy its clone token. |
+| **Verify** | Select an `.audit.jsonl` log, its `.manifest.json`, and an optional Ed25519 public key (`.pubkey.hex`), then click **`▶ Run Integrity Check`**. |
+| **⚙ Settings** | Switch interface and execution output language instantly between **`한국어 (Korean)`**, **`English`**, and **`日本語 (Japanese)`**, save default Case ID / Operator metadata, and inspect the running `forensic-gui.exe` self-SHA-256 hash. |
+
+---
+
+## 8. CLI Subcommand Reference & Verifying Integrity in the GUI
 
 ```bash
 # 1. List connected physical disks and 8-char confirmation tokens
@@ -205,9 +229,26 @@ forensic-cli verify-audit \
   --pubkey <64-char-hex-from-pubkey.hex>
 ```
 
+### Integrity Verification Is Also 100% Supported in the GUI (`Verify` Tab)
+
+You do **not** need the command line to verify forensic integrity — the **`Verify`** tab in `forensic-gui.exe` invokes the **exact same verification engine** as `forensic-cli verify-audit`.
+
+1. Open the **`Verify`** tab in the top bar of `forensic-gui.exe`.
+2. Click **`Pick Log`** next to **1. Audit Log (.jsonl)** and select `recover.audit.jsonl` (or `evidence.dd.audit.jsonl`).
+3. Click **`Pick Manifest`** next to **2. Case Manifest (.json)** and select the paired `recover.manifest.json` (or `evidence.dd.manifest.json`).
+4. Optionally paste the 64-character hex string from `.pubkey.hex` into **Ed25519 Public Key (Optional)** (even if left blank, the embedded Ed25519 signature inside the manifest is still cryptographically verified).
+5. Click **`▶ Run Integrity Check`** to verify all **6 checks** in one click:
+   - ① End-to-end SHA-256 audit hash-chain continuity
+   - ② 1-byte payload or whitespace tampering detection
+   - ③ Middle-line deletion or reordering detection
+   - ④ Tail truncation detection (last N lines removed from `.audit.jsonl`)
+   - ⑤ Ed25519 cryptographic manifest signature verification
+   - ⑥ **On-disk SHA-256 re-hashing of every sealed recovered file (`files/*`), acquired image (`.dd`/`.001`), CSV/SQLite catalog, and HTML certificate** to catch post-session modification or file deletion
+6. A **Green PASS banner** confirms intact integrity, while any tampering or missing file displays a **Red FAILED banner** pinpointing the exact mismatch.
+
 ---
 
-## 8. Workspace Architecture
+## 9. Workspace Architecture
 
 - `crates/forensic-core`: Read-only `BlockDevice` & `FileSystemAdapter` traits, 7-state `RecoveryStatus`, deterministic `ArtifactRecord`, extension-preserving path sanitization, thread-isolated cooperative cancellation.
 - `crates/forensic-audit`: Compile-time Git commit hash, binary self-SHA-256, real UTC timestamps, append-only JSONL hash chain, tail-truncation-proof `CaseManifest`, automatic Ed25519 signing/verification, on-disk artifact hash re-verification.
@@ -220,7 +261,7 @@ forensic-cli verify-audit \
 
 ---
 
-## 9. Supported Scope, License & Legal Scope Notice
+## 10. Supported Scope, License & Legal Scope Notice
 
 - **Supported Image Formats:** Single RAW (`.dd`, `.img`, `.raw`), Split RAW (`.001`, `.002`...), **EnCase EWF v1 (`.E01`, `.E02`... — 100% pure Rust, no LGPL `libewf`)**.
 - **Supported File Systems:** FAT32, exFAT, NTFS, ext2 / ext3 / ext4.
