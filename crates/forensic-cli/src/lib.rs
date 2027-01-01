@@ -546,8 +546,15 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
                     .collect()
             };
 
-            for (part_base, part_len) in volume_targets {
+            forensic_core::report_progress_bps(500);
+            let fs_end_bps: u16 = if carve { 4500 } else { 9200 };
+            let total_vols = volume_targets.len().max(1) as u64;
+            for (vol_idx, (part_base, part_len)) in volume_targets.into_iter().enumerate() {
                 forensic_core::check_io_interrupted()?;
+                let vol_start_bps =
+                    500 + (((vol_idx as u64) * u64::from(fs_end_bps - 500)) / total_vols) as u16;
+                let vol_end_bps = 500
+                    + ((((vol_idx as u64) + 1) * u64::from(fs_end_bps - 500)) / total_vols) as u16;
                 let slice =
                     PartitionSliceDevice::new(dev.as_ref(), part_base, part_len, "recover-vol")?;
 
@@ -575,8 +582,15 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
                     allocated_ranges.push(ByteRange::new(part_base, min_data_off));
                 }
 
-                for entry in &entries {
+                let total_entries = entries.len() as u64;
+                for (entry_idx, entry) in entries.iter().enumerate() {
                     forensic_core::check_io_interrupted()?;
+                    forensic_core::report_progress_stage(
+                        vol_start_bps,
+                        vol_end_bps,
+                        (entry_idx as u64) + 1,
+                        total_entries,
+                    );
                     if !entry.is_deleted {
                         for ex in &entry.physical_extents {
                             allocated_ranges.push(ByteRange::new(
@@ -816,6 +830,7 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
             fs::write(&manifest_path, serde_json::to_string_pretty(&manifest)?)?;
             let pubkey_path = output_dir.join("recover.manifest.json.pubkey.hex");
             fs::write(&pubkey_path, format!("{}\n", sig.public_key_hex))?;
+            forensic_core::report_progress_bps(10_000);
 
             Ok(summary)
         }

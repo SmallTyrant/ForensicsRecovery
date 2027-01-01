@@ -279,8 +279,10 @@ pub fn carve_device_to_dir(
 
     let mf_ctx = mapfile.map(|mf| (mf, config.partition_base_offset));
 
-    for cand in &stage1_candidates {
+    let total_candidates = stage1_candidates.len() as u64;
+    for (cand_idx, cand) in stage1_candidates.iter().enumerate() {
         forensic_core::check_io_interrupted()?;
+        forensic_core::report_progress_stage(7000, 9200, (cand_idx as u64) + 1, total_candidates);
         if config.suppress_embedded_subheaders && cand.offset < verified_container_end {
             skipped_embedded_candidates = skipped_embedded_candidates.saturating_add(1);
             continue;

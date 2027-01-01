@@ -415,6 +415,11 @@ pub fn acquire_image(
     // ========================================================================
     // Pass 1: Sequential Large-Block Read (1 MiB default)
     // ========================================================================
+    let pass1_end_bps = if config.verify_after_write {
+        7500
+    } else {
+        9500
+    };
     let mut offset = 0u64;
     while offset < total_size {
         forensic_core::check_io_interrupted()?;
@@ -519,6 +524,7 @@ pub fn acquire_image(
         }
 
         offset = offset.saturating_add(to_read as u64);
+        forensic_core::report_progress_stage(0, pass1_end_bps, offset, total_size);
     }
 
     sink.flush_sequential()?;
@@ -738,6 +744,7 @@ pub fn acquire_image(
     fs::write(&manifest_path, manifest_json)?;
     let pubkey_sidecar_path = append_extension(&manifest_path, ".pubkey.hex");
     fs::write(&pubkey_sidecar_path, format!("{}\n", sig.public_key_hex))?;
+    forensic_core::report_progress_bps(10_000);
 
     Ok(AcquireReport {
         image_paths,

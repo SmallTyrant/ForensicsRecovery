@@ -9,6 +9,7 @@ pub mod device;
 pub mod error;
 pub mod fs;
 pub mod path_safety;
+pub mod progress;
 pub mod status;
 
 pub use artifact::{ArtifactRecord, ArtifactRecordInit};
@@ -23,6 +24,10 @@ pub use fs::{
 };
 pub use path_safety::{
     build_safe_recovery_path, is_windows_reserved_stem, sanitize_output_filename,
+};
+pub use progress::{
+    current_progress_tracker, install_thread_progress_tracker, report_progress_bps,
+    report_progress_stage, report_progress_units, ProgressTracker, ThreadProgressGuard,
 };
 pub use status::{
     compute_coverage_bps, evaluate_recovery_status, format_coverage_percent, RecoveryStatus,

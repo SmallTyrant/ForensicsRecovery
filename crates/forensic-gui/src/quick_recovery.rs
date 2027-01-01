@@ -537,6 +537,7 @@ pub fn scan_recently_deleted_with_cancel(
 ) -> Result<QuickScanResult, String> {
     let mut items = Vec::new();
     let mut notes: Vec<String> = Vec::new();
+    forensic_core::report_progress_bps(500);
 
     match source {
         QuickSourceKind::LogicalDrive { drive_root, .. } => {
@@ -544,6 +545,7 @@ pub fn scan_recently_deleted_with_cancel(
             let rb_items = scan_windows_recycle_bin(drive_root, cancel_flag);
             let rb_count = rb_items.len();
             items.extend(rb_items);
+            forensic_core::report_progress_bps(3000);
 
             if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
                 return Err(String::from("Scan cancelled by user."));
@@ -552,6 +554,7 @@ pub fn scan_recently_deleted_with_cancel(
             // 2. Also attempt raw read-only volume scan (succeeds when elevated as Administrator)
             match open_source_readonly(source) {
                 Ok(dev) => {
+                    forensic_core::report_progress_bps(4500);
                     if let Ok((fs_items, hit_cap, enc_notes)) =
                         scan_raw_filesystem_entries(source, dev, include_active_files, cancel_flag)
                     {
@@ -563,20 +566,24 @@ pub fn scan_recently_deleted_with_cancel(
                             ));
                         }
                     }
+                    forensic_core::report_progress_bps(9200);
                 }
                 Err(err) => {
                     notes.push(format!(
                         "Raw volume access requires Administrator privileges ({err}); showing {rb_count} Recycle Bin item(s)."
                     ));
+                    forensic_core::report_progress_bps(9200);
                 }
             }
         }
         QuickSourceKind::PhysicalDisk { .. } | QuickSourceKind::ImageFile { .. } => {
             let dev = open_source_readonly(source)?;
+            forensic_core::report_progress_bps(2500);
             let (fs_items, hit_cap, enc_notes) =
                 scan_raw_filesystem_entries(source, dev, include_active_files, cancel_flag)?;
             items.extend(fs_items);
             notes.extend(enc_notes);
+            forensic_core::report_progress_bps(9200);
             if hit_cap {
                 notes.push(String::from(
                     "Note: Very large file count (2,000,000+ records) reached safety scan limit; use Forensic Recovery mode for full deep-disk cataloging.",
@@ -594,6 +601,7 @@ pub fn scan_recently_deleted_with_cancel(
         let ka = a.deleted_or_modified_time.trim_end_matches('Z');
         kb.cmp(ka).then_with(|| a.file_name.cmp(&b.file_name))
     });
+    forensic_core::report_progress_bps(10_000);
 
     let note = if notes.is_empty() {
         None
@@ -754,11 +762,20 @@ pub fn recover_selected_items_with_options(
     let mut log_lines = Vec::new();
     let mut cached_dev: Option<(String, Arc<dyn BlockDevice>)> = None;
 
+    let total_target_weight: u64 = selected
+        .iter()
+        .map(|it| it.size_bytes.max(1))
+        .fold(0u64, |acc, v| acc.saturating_add(v))
+        .max(1);
+    let mut completed_weight: u64 = 0;
+    forensic_core::report_progress_bps(0);
+
     for (idx, item) in selected.iter().enumerate() {
         if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
             log_lines.push(String::from("[CANCELLED] Stopped by user request."));
             break;
         }
+        let item_weight = item.size_bytes.max(1);
         let art_id = format!("QREC-{:06}", idx + 1);
         let dest_dir = if options.preserve_folder_structure {
             let sub = resolve_preserved_output_dir(output_dir, &item.original_path);
@@ -778,7 +795,13 @@ pub fn recover_selected_items_with_options(
                     .map(|(_, rest)| rest)
                     .unwrap_or(&prefixed);
                 let dest = unique_destination_path(&dest_dir, clean_name);
-                match copy_readonly_file_with_sha256(data_file_path, &dest) {
+                match copy_readonly_file_with_sha256(
+                    data_file_path,
+                    &dest,
+                    completed_weight,
+                    total_target_weight,
+                    cancel_flag,
+                ) {
                     Ok((bytes, src_sha)) => {
                         total_recovered_bytes = total_recovered_bytes.saturating_add(bytes);
                         let magic_issue = check_recovered_file_magic(&dest, &item.file_name, bytes);
@@ -1219,6 +1242,8 @@ pub fn recover_selected_items_with_options(
                 }
             }
         }
+        completed_weight = completed_weight.saturating_add(item_weight);
+        forensic_core::report_progress_stage(0, 9600, completed_weight, total_target_weight);
     }
 
     // Remove empty intermediate `files/` directory when all recovered files moved cleanly into `output_dir`
@@ -1264,6 +1289,7 @@ pub fn recover_selected_items_with_options(
         }
     }
 
+    forensic_core::report_progress_bps(10_000);
     Ok(QuickRecoverSummary {
         matched_count,
         mismatch_or_degraded_count,
@@ -1785,7 +1811,13 @@ fn unique_destination_path(output_dir: &Path, clean_name: &str) -> PathBuf {
     }
 }
 
-fn copy_readonly_file_with_sha256(src: &Path, dst: &Path) -> io::Result<(u64, String)> {
+fn copy_readonly_file_with_sha256(
+    src: &Path,
+    dst: &Path,
+    base_weight: u64,
+    total_weight: u64,
+    cancel_flag: Option<&AtomicBool>,
+) -> io::Result<(u64, String)> {
     let mut reader = File::open(src)?;
     let mut writer = File::create(dst)?;
     let mut hasher = Sha256::new();
@@ -1793,6 +1825,12 @@ fn copy_readonly_file_with_sha256(src: &Path, dst: &Path) -> io::Result<(u64, St
     let mut total = 0u64;
 
     loop {
+        if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "operation cancelled by user",
+            ));
+        }
         let n = reader.read(&mut buf)?;
         if n == 0 {
             break;
@@ -1800,6 +1838,12 @@ fn copy_readonly_file_with_sha256(src: &Path, dst: &Path) -> io::Result<(u64, St
         hasher.update(&buf[..n]);
         writer.write_all(&buf[..n])?;
         total = total.saturating_add(n as u64);
+        forensic_core::report_progress_stage(
+            0,
+            9600,
+            base_weight.saturating_add(total),
+            total_weight,
+        );
     }
     writer.flush()?;
     Ok((total, hex::encode(hasher.finalize())))

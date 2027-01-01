@@ -487,6 +487,7 @@ pub fn clone_disk_to_disk(
         pass1_hasher.update(chunk_buf);
         pass1_chunk_hashes.push(sha256_bytes(chunk_buf));
         offset = offset.saturating_add(to_read as u64);
+        forensic_core::report_progress_stage(0, 6000, offset, original_size);
     }
 
     let pass1_digests = pass1_hasher.finalize();
@@ -652,6 +653,7 @@ pub fn clone_disk_to_disk(
 
         rb_offset = rb_offset.saturating_add(to_verify as u64);
         chunk_idx += 1;
+        forensic_core::report_progress_stage(6500, 9800, rb_offset, original_size);
     }
 
     // Also verify every Pass 2 patched range directly against the target read-back
@@ -724,6 +726,7 @@ pub fn clone_disk_to_disk(
         .metadata_output_dir
         .join("clone.manifest.json.pubkey.hex");
     fs::write(&pubkey_sidecar_path, format!("{}\n", sig.public_key_hex))?;
+    forensic_core::report_progress_bps(10_000);
 
     Ok(CloneReport {
         target_identity,

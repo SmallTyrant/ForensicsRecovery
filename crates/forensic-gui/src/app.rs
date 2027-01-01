@@ -12,7 +12,7 @@ use eframe::egui::{
     UiBuilder,
 };
 use forensic_audit::{current_binary_sha256, GIT_COMMIT_HASH, LEGAL_DISCLAIMER, TOOL_VERSION};
-use forensic_core::RecoveryStatus;
+use forensic_core::{install_thread_progress_tracker, ProgressTracker, RecoveryStatus};
 
 use crate::i18n::{ui_text, GuiSettings, HelpId, UiLanguage};
 use crate::quick_recovery::{
@@ -146,6 +146,7 @@ pub struct ForensicGuiApp {
     running_job_label: Option<String>,
     job_started_at: Option<Instant>,
     job_cancel_flag: Option<Arc<AtomicBool>>,
+    job_progress: Option<Arc<ProgressTracker>>,
     worker_rx: Option<Receiver<GuiJobOutcome>>,
     last_outcome: Option<GuiJobOutcome>,
     show_raw_log: bool,
@@ -223,6 +224,7 @@ impl ForensicGuiApp {
             running_job_label: None,
             job_started_at: None,
             job_cancel_flag: None,
+            job_progress: None,
             worker_rx: None,
             last_outcome: None,
             show_raw_log: false,
@@ -249,13 +251,17 @@ impl ForensicGuiApp {
         let job_lang = self.lang();
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_worker = Arc::clone(&cancel);
+        let progress = Arc::new(ProgressTracker::new());
+        let progress_worker = Arc::clone(&progress);
         self.running_job_label = Some(String::from(label));
         self.job_started_at = Some(Instant::now());
         self.job_cancel_flag = Some(cancel);
+        self.job_progress = Some(progress);
         self.worker_rx = Some(rx);
 
         thread::spawn(move || {
             let _cancel_guard = forensic_core::install_thread_cancel_flag(cancel_worker);
+            let _progress_guard = install_thread_progress_tracker(progress_worker);
             let outcome = execute_gui_job(request, job_lang);
             let _ = tx.send(outcome);
             repaint_ctx.request_repaint();
@@ -290,9 +296,12 @@ impl ForensicGuiApp {
         let repaint_ctx = ctx.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_worker = Arc::clone(&cancel);
+        let progress = Arc::new(ProgressTracker::new());
+        let progress_worker = Arc::clone(&progress);
         self.running_job_label = Some(String::from(label));
         self.job_started_at = Some(Instant::now());
         self.job_cancel_flag = Some(cancel);
+        self.job_progress = Some(progress);
         self.quick_selected_disk_id = Some(source.display_key());
         self.quick_selected_source = Some(source.clone());
         // If the currently entered output folder resides on the newly selected source drive, clear it immediately!
@@ -313,6 +322,7 @@ impl ForensicGuiApp {
         self.last_outcome = None;
         self.quick_rx = Some(rx);
         thread::spawn(move || {
+            let _progress_guard = install_thread_progress_tracker(progress_worker);
             let ev =
                 run_quick_scan_deleted(source, include_active_files, Some(cancel_worker.as_ref()));
             let _ = tx.send(ev);
@@ -369,11 +379,15 @@ impl ForensicGuiApp {
         let job_lang = self.lang();
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_worker = Arc::clone(&cancel);
+        let progress = Arc::new(ProgressTracker::new());
+        let progress_worker = Arc::clone(&progress);
         self.running_job_label = Some(String::from(label));
         self.job_started_at = Some(Instant::now());
         self.job_cancel_flag = Some(cancel);
+        self.job_progress = Some(progress);
         self.quick_rx = Some(rx);
         thread::spawn(move || {
+            let _progress_guard = install_thread_progress_tracker(progress_worker);
             let ev = run_quick_recover_selected(
                 items,
                 output_dir,
@@ -394,6 +408,7 @@ impl ForensicGuiApp {
         self.running_job_label = None;
         self.job_started_at = None;
         self.job_cancel_flag = None;
+        self.job_progress = None;
         self.worker_rx = None;
         self.quick_rx = None;
         self.last_outcome = Some(GuiJobOutcome {
@@ -419,6 +434,7 @@ impl ForensicGuiApp {
             self.running_job_label = None;
             self.job_started_at = None;
             self.job_cancel_flag = None;
+            self.job_progress = None;
             self.worker_rx = None;
             self.last_outcome = Some(outcome);
         }
@@ -431,6 +447,7 @@ impl ForensicGuiApp {
             self.quick_rx = None;
             self.job_started_at = None;
             self.job_cancel_flag = None;
+            self.job_progress = None;
             match ev {
                 QuickWorkerEvent::DisksEnumerated(disks) => {
                     self.quick_disks = disks;
@@ -1627,15 +1644,24 @@ impl ForensicGuiApp {
                         });
 
                     ui.add_space(4.0);
-                    let has_outcome =
-                        self.running_job_label.is_some() || self.last_outcome.is_some();
                     let extra_err = if self.quick_outdir_error.is_some() {
                         36.0
                     } else {
                         0.0
                     };
-                    let reserved_bottom = (if has_outcome { 223.0 } else { 146.0 }) + extra_err;
-                    let list_height = (ui.available_height() - reserved_bottom).max(110.0);
+                    let extra_raw_log = if self.last_outcome.is_some() && self.show_raw_log {
+                        148.0
+                    } else {
+                        0.0
+                    };
+                    let reserved_bottom = if self.running_job_label.is_some() {
+                        286.0 + extra_err
+                    } else if self.last_outcome.is_some() {
+                        264.0 + extra_raw_log + extra_err
+                    } else {
+                        186.0 + extra_err
+                    };
+                    let list_height = (ui.available_height() - reserved_bottom).max(64.0);
                     let results_map = &self.quick_item_results;
                     let mut preview_candidate: Option<QuickDeletedItem> = None;
 
@@ -2706,7 +2732,7 @@ impl ForensicGuiApp {
         let t = ui_text(lang);
 
         if let Some(job_label) = self.running_job_label.clone() {
-            ui.ctx().request_repaint_after(Duration::from_millis(250));
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
             let elapsed_secs = self
                 .job_started_at
                 .map(|st| st.elapsed().as_secs())
@@ -2717,34 +2743,40 @@ impl ForensicGuiApp {
                 format!("{elapsed_secs}s")
             };
 
+            let (fraction, pct) = match &self.job_progress {
+                Some(tracker) => (tracker.fraction().clamp(0.0, 1.0), tracker.percent_f32()),
+                None => (0.0, 0.0),
+            };
+            let pct_label = format!("{pct:.1}%");
+
             let mut cancel_clicked = false;
-            ui.add_space(12.0);
+            ui.add_space(8.0);
             Frame::NONE
                 .fill(ACCENT_BLUE_LIGHT)
                 .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::same(14))
+                .inner_margin(Margin::symmetric(14, 10))
                 .stroke(Stroke::new(1.5_f32, ACCENT_BLUE))
                 .show(ui, |ui| {
                     ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), 30.0),
+                        egui::vec2(ui.available_width(), 28.0),
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             ui.spinner();
                             ui.label(
                                 RichText::new(format!("{job_label} ({elapsed_str})"))
-                                    .size(14.5)
+                                    .size(14.0)
                                     .strong()
                                     .color(ACCENT_BLUE),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let cancel_btn = egui::Button::new(
                                     RichText::new(t.btn_cancel_job)
-                                        .size(13.0)
+                                        .size(12.8)
                                         .strong()
                                         .color(BADGE_RED_FG),
                                 )
                                 .wrap_mode(egui::TextWrapMode::Extend)
-                                .min_size(egui::vec2(106.0, 30.0))
+                                .min_size(egui::vec2(102.0, 28.0))
                                 .fill(BADGE_RED_BG)
                                 .stroke(Stroke::new(1.0_f32, Color32::from_rgb(239, 68, 68)))
                                 .corner_radius(CornerRadius::same(6));
@@ -2752,9 +2784,31 @@ impl ForensicGuiApp {
                                 if ui.add(cancel_btn).clicked() {
                                     cancel_clicked = true;
                                 }
+                                ui.add_space(10.0);
+                                ui.label(
+                                    RichText::new(&pct_label)
+                                        .size(14.5)
+                                        .strong()
+                                        .monospace()
+                                        .color(ACCENT_BLUE_HOVER),
+                                );
                             });
                         },
                     );
+                    ui.add_space(6.0);
+                    let bar = egui::ProgressBar::new(fraction)
+                        .desired_width(ui.available_width())
+                        .desired_height(18.0)
+                        .fill(ACCENT_BLUE)
+                        .text(RichText::new(&pct_label).size(12.0).strong().color(
+                            if fraction >= 0.52 {
+                                Color32::WHITE
+                            } else {
+                                TEXT_PRIMARY
+                            },
+                        ))
+                        .animate(true);
+                    ui.add(bar);
                 });
 
             if cancel_clicked {
@@ -2875,7 +2929,8 @@ impl ForensicGuiApp {
                     ui.add_space(8.0);
 
                     let q = self.artifact_search.trim().to_lowercase();
-                    let art_list_h = (ui.available_height() - 48.0).max(140.0);
+                    let raw_reserve = if self.show_raw_log { 164.0 } else { 36.0 };
+                    let art_list_h = (ui.available_height() - 56.0 - raw_reserve).max(90.0);
                     egui::ScrollArea::vertical()
                         .id_salt("recovered_artifacts_scroll")
                         .max_height(art_list_h)
@@ -2962,7 +3017,7 @@ impl ForensicGuiApp {
                     .show(ui, |ui| {
                         egui::ScrollArea::vertical()
                             .id_salt("raw_detail_log_scroll")
-                            .max_height(200.0)
+                            .max_height(125.0)
                             .show(ui, |ui| {
                                 ui.monospace(&detail_log);
                             });

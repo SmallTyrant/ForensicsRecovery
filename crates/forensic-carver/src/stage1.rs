@@ -1,8 +1,10 @@
 use std::io;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
-use forensic_core::{current_cancel_flag, BlockDevice, ByteRange, ReadStatus};
+use forensic_core::{
+    current_cancel_flag, current_progress_tracker, BlockDevice, ByteRange, ReadStatus,
+};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -149,6 +151,9 @@ pub fn scan_headers_parallel(
     }
 
     let cancel_flag = current_cancel_flag();
+    let progress_tracker = current_progress_tracker();
+    let total_units = work_units.len() as u64;
+    let completed_units = AtomicU64::new(0);
     let chunk_results: Vec<CarverResult<Vec<HeaderCandidate>>> = work_units
         .into_par_iter()
         .map(|(win_start, win_end, primary_start, primary_end)| {
@@ -302,6 +307,10 @@ pub fn scan_headers_parallel(
                 }
             }
 
+            if let Some(ref tracker) = progress_tracker {
+                let done = completed_units.fetch_add(1, Ordering::Relaxed) + 1;
+                tracker.set_stage_units(4500, 7000, done, total_units);
+            }
             Ok(local_hits)
         })
         .collect();
