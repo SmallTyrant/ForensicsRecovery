@@ -503,4 +503,491 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    #[ignore = "Requires NIST CFTT / CFReDS dataset in NIST_CFTT_DIR"]
+    fn nist_cftt_gui_full_verification() -> Result<(), Box<dyn std::error::Error>> {
+        use std::collections::BTreeMap;
+        use std::io::Read;
+        use std::path::{Path, PathBuf};
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        use forensic_core::progress::{install_thread_progress_tracker, ProgressTracker};
+        use sha2::{Digest, Sha256};
+
+        use crate::quick_recovery::{
+            read_quick_item_preview, recover_selected_items_with_options,
+            scan_recently_deleted_with_cancel, QuickRecoverOptions, QuickSourceKind,
+            QuickSurvivalHint,
+        };
+
+        fn sha256_file_hex(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
+            let mut file = fs::File::open(path)?;
+            let mut hasher = Sha256::new();
+            let mut buf = vec![0u8; 1024 * 1024];
+            loop {
+                let n = file.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+            }
+            Ok(hex::encode(hasher.finalize()))
+        }
+
+        let base_dir = PathBuf::from(
+            std::env::var("NIST_CFTT_DIR")
+                .map_err(|_| "Set NIST_CFTT_DIR to the downloaded NIST CFTT scratch directory")?,
+        );
+        let data_dir = base_dir.join("data");
+        let gt_dir = base_dir.join("ground_truth");
+        let out_root = base_dir.join("gui_verify_out");
+        if out_root.exists() {
+            fs::remove_dir_all(&out_root)?;
+        }
+        fs::create_dir_all(&out_root)?;
+
+        println!("=== NIST CFTT / CFReDS GUI Full Verification (v0.2.3) ===");
+
+        // -------------------------------------------------------------------
+        // A. GUI Disk Imaging (`GuiJobRequest::Acquire`) — .E01 vs .dd bit-exact
+        // -------------------------------------------------------------------
+        let e01_path = data_dir.join("Cfreds-utf-8.E01");
+        let ref_dd_path = data_dir.join("Cfreds001A001.dd");
+        let e01_sha_before = sha256_file_hex(&e01_path)?;
+        let ref_dd_sha = sha256_file_hex(&ref_dd_path)?;
+
+        let acq_dir = out_root.join("gui_acquire_e01");
+        fs::create_dir_all(&acq_dir)?;
+        let acq_out = acq_dir.join("cfreds_gui_acquired.dd");
+
+        let acq_tracker = Arc::new(ProgressTracker::new());
+        let acq_t0 = Instant::now();
+        let acq_outcome = {
+            let _guard = install_thread_progress_tracker(Arc::clone(&acq_tracker));
+            execute_gui_job(
+                GuiJobRequest::Acquire {
+                    source: e01_path.clone(),
+                    output: acq_out.clone(),
+                    split_mb: None,
+                    verify_after_write: true,
+                    write_blocker_used: true,
+                    case_id: String::from("NIST-CFTT-GUI-E01"),
+                    operator: String::from("gui_bench"),
+                },
+                UiLanguage::Korean,
+            )
+        };
+        let acq_elapsed = acq_t0.elapsed().as_secs_f64();
+        assert!(
+            acq_outcome.success,
+            "GUI Acquire failed: {}",
+            acq_outcome.detail_log
+        );
+        let acq_pct = acq_tracker.percent_f32();
+        assert_eq!(
+            acq_tracker.percent_bps(),
+            10_000,
+            "GUI Acquire tracker must reach 100%"
+        );
+
+        let acq_out_sha = sha256_file_hex(&acq_out)?;
+        let acq_out_size = fs::metadata(&acq_out)?.len();
+        assert_eq!(
+            acq_out_sha, ref_dd_sha,
+            "GUI Acquire .E01->.dd SHA-256 mismatch"
+        );
+        assert_eq!(
+            sha256_file_hex(&e01_path)?,
+            e01_sha_before,
+            "Input .E01 mutated!"
+        );
+
+        let acq_pub =
+            fs::read_to_string(acq_dir.join("cfreds_gui_acquired.dd.manifest.json.pubkey.hex"))?;
+        let acq_verify_t0 = Instant::now();
+        let acq_verify = execute_gui_job(
+            GuiJobRequest::VerifyAudit {
+                audit_log: acq_dir.join("cfreds_gui_acquired.dd.audit.jsonl"),
+                manifest: acq_dir.join("cfreds_gui_acquired.dd.manifest.json"),
+                pubkey: Some(acq_pub.trim().to_string()),
+            },
+            UiLanguage::Korean,
+        );
+        let acq_verify_elapsed = acq_verify_t0.elapsed().as_secs_f64();
+        assert!(
+            acq_verify.success,
+            "GUI Acquire VerifyAudit failed: {}",
+            acq_verify.detail_log
+        );
+
+        println!(
+            "[A] GUI Acquire E01->DD: size={}B sha_exact=true progress={:.1}% elapsed={:.3}s verify_elapsed={:.3}s verify_pass=true",
+            acq_out_size, acq_pct, acq_elapsed, acq_verify_elapsed
+        );
+
+        // -------------------------------------------------------------------
+        // B. GUI Standard Selective Mode + Forensic Mode + VerifyAudit (6 DFR Images)
+        // -------------------------------------------------------------------
+        let dfr_images = [
+            ("dfr-01-fat.dd", "FAT32"),
+            ("dfr-01-xfat.dd", "exFAT"),
+            ("dfr-01-ntfs.dd", "NTFS"),
+            ("dfr-01-ext.dd", "ext2"),
+            ("dfr-02-ntfs.dd", "NTFS (Multi)"),
+            ("dfr-11-mft-ntfs.dd", "NTFS (100+ MFT)"),
+        ];
+
+        let mut dfr_results_json = Vec::new();
+        for (img_name, fs_label) in dfr_images {
+            let img_path = data_dir.join(img_name);
+            let sha_before = sha256_file_hex(&img_path)?;
+
+            // B1. Standard Mode Scan (with ProgressTracker)
+            let scan_tracker = Arc::new(ProgressTracker::new());
+            let scan_t0 = Instant::now();
+            let scan_res = {
+                let _guard = install_thread_progress_tracker(Arc::clone(&scan_tracker));
+                scan_recently_deleted_with_cancel(
+                    &QuickSourceKind::ImageFile {
+                        path: img_path.clone(),
+                    },
+                    false,
+                    None,
+                )
+                .map_err(|e| format!("GUI quick scan failed on {img_name}: {e}"))?
+            };
+            let scan_elapsed = scan_t0.elapsed().as_secs_f64();
+
+            let high_count = scan_res
+                .items
+                .iter()
+                .filter(|i| i.survival_hint == QuickSurvivalHint::High)
+                .count();
+            let zeroed_count = scan_res
+                .items
+                .iter()
+                .filter(|i| i.survival_hint == QuickSurvivalHint::ZeroedOrLost)
+                .count();
+            let suspect_count = scan_res
+                .items
+                .iter()
+                .filter(|i| i.survival_hint == QuickSurvivalHint::SuspectOverwrite)
+                .count();
+
+            // B2. Live Read-Only Preview on the first detected item
+            let mut preview_ok = false;
+            let mut preview_first_name = String::new();
+            if let Some(first_item) = scan_res.items.first() {
+                let pv = read_quick_item_preview(first_item)
+                    .map_err(|e| format!("GUI preview failed on {img_name}: {e}"))?;
+                preview_ok = !pv.hex_dump.is_empty();
+                preview_first_name = first_item.file_name.clone();
+            }
+
+            // B3. Standard Mode Selective Recovery (all detected deleted items + folder tree + HTML certificate)
+            let mut sel_items = scan_res.items;
+            for item in &mut sel_items {
+                item.selected = true;
+            }
+            let sel_out = out_root.join(format!("std_{}", img_name.replace(".dd", "")));
+            let sel_tracker = Arc::new(ProgressTracker::new());
+            let sel_t0 = Instant::now();
+            let sel_summary = {
+                let _guard = install_thread_progress_tracker(Arc::clone(&sel_tracker));
+                recover_selected_items_with_options(
+                    &sel_items,
+                    &sel_out,
+                    &QuickRecoverOptions {
+                        preserve_folder_structure: true,
+                        export_court_certificate: true,
+                        case_id: format!("NIST-GUI-STD-{img_name}"),
+                        operator: String::from("gui_bench"),
+                    },
+                    None,
+                )
+                .map_err(|e| format!("GUI selective recover failed on {img_name}: {e}"))?
+            };
+            let sel_elapsed = sel_t0.elapsed().as_secs_f64();
+            let cert_exists = sel_out.join("evidence_certificate.html").is_file();
+            assert!(cert_exists, "HTML certificate missing for {img_name}");
+            assert_eq!(
+                sel_tracker.percent_bps(),
+                10_000,
+                "Selective recovery progress != 100% on {img_name}"
+            );
+
+            // B4. Forensic Mode Recovery + GUI VerifyAudit
+            let for_out = out_root.join(format!("for_{}", img_name.replace(".dd", "")));
+            let for_tracker = Arc::new(ProgressTracker::new());
+            let for_t0 = Instant::now();
+            let for_outcome = {
+                let _guard = install_thread_progress_tracker(Arc::clone(&for_tracker));
+                execute_gui_job(
+                    GuiJobRequest::Recover {
+                        input: img_path.clone(),
+                        mapfile: None,
+                        output_dir: for_out.clone(),
+                        carve: false,
+                        carve_full_disk: false,
+                        export_reports: true,
+                        case_id: format!("NIST-GUI-FOR-{img_name}"),
+                        operator: String::from("gui_bench"),
+                    },
+                    UiLanguage::Korean,
+                )
+            };
+            let for_elapsed = for_t0.elapsed().as_secs_f64();
+            assert!(
+                for_outcome.success,
+                "GUI Forensic recover failed on {img_name}: {}",
+                for_outcome.detail_log
+            );
+            assert_eq!(
+                for_tracker.percent_bps(),
+                10_000,
+                "Forensic recover progress != 100% on {img_name}"
+            );
+
+            let pub_hex = fs::read_to_string(for_out.join("recover.manifest.json.pubkey.hex"))?;
+            let ver_t0 = Instant::now();
+            let ver_outcome = execute_gui_job(
+                GuiJobRequest::VerifyAudit {
+                    audit_log: for_out.join("recover.audit.jsonl"),
+                    manifest: for_out.join("recover.manifest.json"),
+                    pubkey: Some(pub_hex.trim().to_string()),
+                },
+                UiLanguage::Korean,
+            );
+            let ver_elapsed = ver_t0.elapsed().as_secs_f64();
+            assert!(
+                ver_outcome.success,
+                "GUI VerifyAudit failed on {img_name}: {}",
+                ver_outcome.detail_log
+            );
+
+            let immutable = sha256_file_hex(&img_path)? == sha_before;
+            assert!(immutable, "Source image mutated on {img_name}!");
+
+            println!(
+                "[B] {} ({}): std_deleted={} (high={}, suspect={}, zeroed={}) preview={}({}) std_matched={} std_elapsed={:.3}s for_artifacts={} for_elapsed={:.3}s ver_elapsed={:.3}s verify=PASS immutable=true",
+                img_name,
+                fs_label,
+                sel_items.len(),
+                high_count,
+                suspect_count,
+                zeroed_count,
+                preview_ok,
+                preview_first_name,
+                sel_summary.matched_count,
+                scan_elapsed + sel_elapsed,
+                for_outcome.recovered_artifacts.len(),
+                for_elapsed,
+                ver_elapsed,
+            );
+
+            dfr_results_json.push(serde_json::json!({
+                "image": img_name,
+                "fs": fs_label,
+                "std_scan_deleted": sel_items.len(),
+                "survival_high": high_count,
+                "survival_suspect": suspect_count,
+                "survival_zeroed": zeroed_count,
+                "preview_ok": preview_ok,
+                "preview_sample": preview_first_name,
+                "std_matched": sel_summary.matched_count,
+                "std_degraded": sel_summary.mismatch_or_degraded_count,
+                "std_failed": sel_summary.failed_count,
+                "std_cert_html": cert_exists,
+                "std_scan_secs": scan_elapsed,
+                "std_recover_secs": sel_elapsed,
+                "for_artifacts": for_outcome.recovered_artifacts.len(),
+                "for_elapsed_secs": for_elapsed,
+                "verify_elapsed_secs": ver_elapsed,
+                "verify_pass": ver_outcome.success,
+                "immutable": immutable,
+            }));
+        }
+
+        // -------------------------------------------------------------------
+        // C. GUI Forensic Mode Unallocated Carving (4 NIST L0 Images, 12 Ground-Truth Files)
+        // -------------------------------------------------------------------
+        let carving_cases = [
+            ("L0_Graphic.dd", "L0_Graphic", 2usize),
+            ("L0_Documents.dd", "L0_Documents", 7usize),
+            ("L0_Archive.dd", "L0_Archive", 2usize),
+            ("L0_Video.dd", "L0_Video", 1usize),
+        ];
+
+        let supported_exts = [
+            "jpg", "jpeg", "png", "pdf", "docx", "xlsx", "pptx", "zip", "7z", "mp4",
+        ];
+        let mut total_gt = 0usize;
+        let mut total_exact = 0usize;
+        let mut total_bonus = 0usize;
+        let mut carving_results_json = Vec::new();
+
+        for (img_name, gt_sub, expected_count) in carving_cases {
+            let img_path = data_dir.join(img_name);
+            let sha_before = sha256_file_hex(&img_path)?;
+
+            let mut gt_hashes: BTreeMap<String, String> = BTreeMap::new();
+            for entry in fs::read_dir(gt_dir.join(gt_sub))? {
+                let entry = entry?;
+                if entry.file_type()?.is_file() {
+                    let fname = entry.file_name().to_string_lossy().to_string();
+                    let ext_lc = entry
+                        .path()
+                        .extension()
+                        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                        .unwrap_or_default();
+                    if supported_exts.contains(&ext_lc.as_str()) {
+                        let h = sha256_file_hex(&entry.path())?;
+                        gt_hashes.insert(fname, h);
+                    }
+                }
+            }
+            assert_eq!(
+                gt_hashes.len(),
+                expected_count,
+                "Supported ground truth count mismatch in {gt_sub}"
+            );
+            total_gt += gt_hashes.len();
+
+            let carve_out = out_root.join(format!("carve_{gt_sub}"));
+            let carve_tracker = Arc::new(ProgressTracker::new());
+            let carve_t0 = Instant::now();
+            let carve_outcome = {
+                let _guard = install_thread_progress_tracker(Arc::clone(&carve_tracker));
+                execute_gui_job(
+                    GuiJobRequest::Recover {
+                        input: img_path.clone(),
+                        mapfile: None,
+                        output_dir: carve_out.clone(),
+                        carve: true,
+                        carve_full_disk: false,
+                        export_reports: true,
+                        case_id: format!("NIST-GUI-CARVE-{gt_sub}"),
+                        operator: String::from("gui_bench"),
+                    },
+                    UiLanguage::Korean,
+                )
+            };
+            let carve_elapsed = carve_t0.elapsed().as_secs_f64();
+            assert!(
+                carve_outcome.success,
+                "GUI Carve failed on {img_name}: {}",
+                carve_outcome.detail_log
+            );
+            assert_eq!(
+                carve_tracker.percent_bps(),
+                10_000,
+                "GUI Carve progress != 100% on {img_name}"
+            );
+
+            let carved_artifacts: Vec<_> = carve_outcome
+                .recovered_artifacts
+                .iter()
+                .filter(|a| a.discovery_method.starts_with("Carving_"))
+                .collect();
+
+            let mut matched_gt = 0usize;
+            for gt_sha in gt_hashes.values() {
+                if carved_artifacts
+                    .iter()
+                    .any(|a| a.sha256_recovered.as_deref() == Some(gt_sha.as_str()))
+                {
+                    matched_gt += 1;
+                }
+            }
+            let bonus_valid = carved_artifacts
+                .iter()
+                .filter(|a| {
+                    !gt_hashes
+                        .values()
+                        .any(|h| Some(h.as_str()) == a.sha256_recovered.as_deref())
+                })
+                .count();
+            total_exact += matched_gt;
+            total_bonus += bonus_valid;
+
+            let pub_hex = fs::read_to_string(carve_out.join("recover.manifest.json.pubkey.hex"))?;
+            let ver_t0 = Instant::now();
+            let ver_outcome = execute_gui_job(
+                GuiJobRequest::VerifyAudit {
+                    audit_log: carve_out.join("recover.audit.jsonl"),
+                    manifest: carve_out.join("recover.manifest.json"),
+                    pubkey: Some(pub_hex.trim().to_string()),
+                },
+                UiLanguage::Korean,
+            );
+            let ver_elapsed = ver_t0.elapsed().as_secs_f64();
+            assert!(
+                ver_outcome.success,
+                "GUI Carve VerifyAudit failed on {img_name}: {}",
+                ver_outcome.detail_log
+            );
+
+            let immutable = sha256_file_hex(&img_path)? == sha_before;
+            assert!(immutable, "Source image mutated on {img_name}!");
+            assert_eq!(
+                matched_gt, expected_count,
+                "Carving exact match shortfall on {img_name}"
+            );
+
+            println!(
+                "[C] {}: carved={} exact_sha256={}/{} bonus_valid={} progress={:.1}% elapsed={:.3}s ver_elapsed={:.3}s verify=PASS immutable=true",
+                img_name,
+                carved_artifacts.len(),
+                matched_gt,
+                expected_count,
+                bonus_valid,
+                carve_tracker.percent_f32(),
+                carve_elapsed,
+                ver_elapsed,
+            );
+
+            carving_results_json.push(serde_json::json!({
+                "image": img_name,
+                "expected": expected_count,
+                "carved": carved_artifacts.len(),
+                "exact_sha256": matched_gt,
+                "bonus_valid": bonus_valid,
+                "progress_pct": carve_tracker.percent_f32(),
+                "elapsed_secs": carve_elapsed,
+                "verify_elapsed_secs": ver_elapsed,
+                "verify_pass": ver_outcome.success,
+                "immutable": immutable,
+            }));
+        }
+
+        let summary_json = serde_json::json!({
+            "version": "v0.2.3",
+            "acquire_e01": {
+                "size_bytes": acq_out_size,
+                "sha256": acq_out_sha,
+                "matches_reference_dd": acq_out_sha == ref_dd_sha,
+                "progress_pct": acq_pct,
+                "elapsed_secs": acq_elapsed,
+                "verify_elapsed_secs": acq_verify_elapsed,
+                "verify_pass": acq_verify.success,
+            },
+            "dfr": dfr_results_json,
+            "carving": carving_results_json,
+            "carving_total_exact": total_exact,
+            "carving_total_gt": total_gt,
+            "carving_total_bonus": total_bonus,
+        });
+        fs::write(
+            base_dir.join("gui_benchmark_results.json"),
+            serde_json::to_string_pretty(&summary_json)?,
+        )?;
+        println!(
+            "=== ALL 11 NIST CFTT IMAGES GUI VERIFIED: Carving {}/{} (100.0%, bonus_valid={}), 11/11 VerifyAudit PASS ===",
+            total_exact, total_gt, total_bonus
+        );
+
+        Ok(())
+    }
 }

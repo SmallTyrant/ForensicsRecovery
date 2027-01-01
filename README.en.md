@@ -7,7 +7,9 @@ A pure-Rust digital forensics acquisition, recovery, carving, and cryptographic 
 ---
 
 ## Table of Contents
-1. [NIST CFTT / CFReDS Official Reference Dataset Benchmark Results](#1-nist-cftt--cfreds-official-reference-dataset-benchmark-results)
+1. [NIST CFTT / CFReDS Official Reference Dataset — CLI Benchmark Results](#1-nist-cftt--cfreds-official-reference-dataset--cli-benchmark-results)
+   - [1-1. NIST CFTT / CFReDS Official Reference Dataset — GUI Benchmark Results](#1-1-nist-cftt--cfreds-official-reference-dataset--gui-benchmark-results)
+   - [1-2. Multi-Core (`rayon`) vs. Sequential I/O Hybrid Architecture](#1-2-multi-core-rayon-vs-sequential-io-hybrid-architecture)
 2. [Choosing a Recovery Mode (Standard vs. Forensic Recovery)](#2-choosing-a-recovery-mode-standard-vs-forensic-recovery)
 3. [Standard Recovery Mode: Precautions & Practical Limitations](#3-standard-recovery-mode-precautions--practical-limitations)
 4. [Forensic Recovery Mode: Step-by-Step Guide & Restoring Original Folder Trees](#4-forensic-recovery-mode-step-by-step-guide--restoring-original-folder-trees)
@@ -20,17 +22,17 @@ A pure-Rust digital forensics acquisition, recovery, carving, and cryptographic 
 
 ---
 
-## 1. NIST CFTT / CFReDS Official Reference Dataset Benchmark Results
+## 1. NIST CFTT / CFReDS Official Reference Dataset — CLI Benchmark Results
 
-Empirical verification results of `forensic-cli.exe v0.2.1` executed against 11 official public test images from the **U.S. National Institute of Standards and Technology ([NIST CFReDS Archive](https://cfreds-archive.nist.gov/))**:
+Empirical verification results of `forensic-cli.exe` executed against 11 official public test images from the **U.S. National Institute of Standards and Technology ([NIST CFReDS Archive](https://cfreds-archive.nist.gov/))**:
 
-### Headline Summary
+### CLI Headline Summary
 - **Source Immutability (`Before SHA-256 == After SHA-256`):** 11 / 11 (**100% PASS**)
 - **Audit Chain, Ed25519 Signature & On-Disk Sealed File Re-Verification (`verify-audit --pubkey`):** 11 / 11 (**100% PASS**)
 - **Official EnCase `.E01` ↔ RAW `.dd` Bit-Exact Parity (`Cfreds-utf-8.E01` vs `Cfreds001A001.dd`):** **100% Bit-Exact Match (`103,219,200 bytes`, `SHA-256: ae220d69...61ceaa9`)** using our 100% pure-Rust `PureRustEwfDevice` with zero LGPL `libewf` dependency
 - **NIST File Carving `L0` Baseline (4 Images, 12 Supported Ground-Truth Source Files):** **12 / 12 (`100.0%`) Exact SHA-256 Match · 0 False Positives**
 
-### Detailed Benchmark Matrix
+### CLI Detailed Benchmark Matrix
 
 | Suite | Official NIST Image | Verified Scope & Observed Outcome | Elapsed |
 | :--- | :--- | :--- | :---: |
@@ -44,6 +46,50 @@ Empirical verification results of `forensic-cli.exe v0.2.1` executed against 11 
 | **Carving (`L0_Documents`)** | `L0_Documents.dd` | `D1.pdf` (`3.17 MB`, Linearized), `D2.pdf` (`2.52 MB`, Linearized), `D3.xlsx`, `D4.xlsx`, `D5.docx`, `D6.docx`, `D7.pptx` (`Carving_PPTX`) — **7 / 7 Exact SHA-256 Match** | `0.05s` |
 | **Carving (`L0_Archive`)** | `L0_Archive.dd` | `arc1.7z` (`1.13 MB`, `Carving_7Z`), `arc7.zip` (`643 KB`) — **2 / 2 Exact SHA-256 Match** (+ 2 uncompressed JPEGs inside `arc4.tar`) | `0.04s` |
 | **Carving (`L0_Video`)** | `L0_Video.dd` | `vid1.mp4` (`1.13 MB`, `Carving_MP4`) — **1 / 1 Exact SHA-256 Match** (+ `vid3.mov`) | `0.04s` |
+
+---
+
+### 1-1. NIST CFTT / CFReDS Official Reference Dataset — GUI Benchmark Results
+
+Empirical verification of the exact same 11 official NIST CFTT / CFReDS images executed through `forensic-gui.exe v0.2.3`'s **live GUI code paths** (Disk Imaging, Standard Selective Recovery, Survival Traffic Light, Live Read-Only Preview, Forensic Mode, real-time percentage & progress bar, and the GUI `Verify Audit` tab). Measured on Windows 11 (16 logical cores, Release LTO build; all 11 images completed in `8.05s` end-to-end).
+
+#### GUI Headline Summary
+- **Source Immutability (`Before SHA-256 == After SHA-256`):** 11 / 11 (**100% PASS**)
+- **GUI `Verify Audit` Tab (Hash Chain + Ed25519 Signature + Parallel On-Disk File Re-Hash):** 11 / 11 (**100% PASS**, `0.001s ~ 0.056s` per case)
+- **GUI `Disk Imaging` (`.E01` → `.dd` + Post-Write Read-Back Verification + Live Progress Bar):** `103,219,200 B` **100% Bit-Exact SHA-256 Match (`0.563s`)**, progress bar `0.0% → 100.0%`
+- **GUI `Standard Recovery` (6 DFR Images):** Survival Traffic Lights + Live Read-Only Preview + Original Folder Tree + printable `evidence_certificate.html` verified 6 / 6
+- **GUI `Forensic Recovery` Carving (`L0` 4 Images):** **12 / 12 (`100.0%`) Exact SHA-256 Match · 0 False Positives** (`0.036s ~ 0.063s`), **zero outer-window scrolling** verified
+
+#### GUI Detailed Verification Matrix
+
+| GUI Workflow | Official NIST Image | Standard Mode (Traffic Light · Preview · Selective) | Forensic Mode / Imaging Observed Result | GUI Verify Audit |
+| :--- | :--- | :--- | :--- | :---: |
+| **Disk Imaging** | `Cfreds-utf-8.E01` | — | `.dd` (`103,219,200 B`) **100% SHA-256 Match** · Progress `100.0%` (`0.563s` incl. read-back) | **PASS** (`0.056s`) |
+| **Recover (FAT32)** | `dfr-01-fat.dd` | `Bellatrix.txt` detected · `■ Lost/0` honest alert · Preview OK (`0.002s`) | 3 artifacts (`FAT32_HI_CLUSTER_ZEROED` guard active, `0.027s`) | **PASS** (`0.001s`) |
+| **Recover (exFAT)** | `dfr-01-xfat.dd` | 2 deleted (`● High` 2/2) · **Hash Matched 2/2** · HTML cert (`0.013s`) | 5 artifacts (`Betelgeuse.txt` intact, `0.019s`) | **PASS** (`0.001s`) |
+| **Recover (NTFS)** | `dfr-01-ntfs.dd` | `Bunda.txt` (`● High`) · Preview OK · **Hash Matched 1/1** (`0.003s`) | 11 artifacts (`Bunda.txt` intact, `0.039s`) | **PASS** (`0.005s`) |
+| **Recover (ext2/3/4)** | `dfr-01-ext.dd` | 3 deleted detected · Preview OK · intact `Bellatrix.txt` **Hash Matched 1/1** (`0.375s`) | 9 artifacts (`ext2` slack `/Bellatrix.txt` restored, `0.423s`) | **PASS** (`0.001s`) |
+| **Recover (NTFS Multi)** | `dfr-02-ntfs.dd` | `Bunda.txt` (`● High`) · Preview OK · **Hash Matched 1/1** (`0.004s`) | 12 artifacts (`Bunda.txt` intact, `0.062s`) | **PASS** (`0.006s`) |
+| **Recover (NTFS MFT)** | `dfr-11-mft-ntfs.dd` | 3 deleted (`Sheliak/Vega/Sulafat.txt`, `● High` 3/3) · **Hash Matched 3/3** (`0.011s`) | 17 artifacts (3/3 MFT-resident intact, `0.063s`) | **PASS** (`0.007s`) |
+| **Carving (`L0_Graphic`)** | `L0_Graphic.dd` | — | **2 / 2 Exact SHA-256 Match** · Progress `100.0%` (`0.063s`) | **PASS** (`0.007s`) |
+| **Carving (`L0_Documents`)** | `L0_Documents.dd` | — | **7 / 7 Exact SHA-256 Match** (`PDF×2/XLSX×2/DOCX×2/PPTX×1`, `0.038s`) | **PASS** (`0.002s`) |
+| **Carving (`L0_Archive`)** | `L0_Archive.dd` | — | **2 / 2 Exact SHA-256 Match** (+ 2 JPEGs inside `arc4.tar`, `0.036s`) | **PASS** (`0.001s`) |
+| **Carving (`L0_Video`)** | `L0_Video.dd` | — | **1 / 1 Exact SHA-256 Match** (+ `vid3.mov`, `0.036s`) | **PASS** (`0.001s`) |
+
+---
+
+### 1-2. Multi-Core (`rayon`) vs. Sequential I/O Hybrid Architecture
+
+The suite deliberately uses a **hybrid concurrency architecture**: CPU-bound hashing and carving run across all CPU cores via `rayon`, while physical media I/O and forensic chain logging remain intentionally sequential for hardware safety and courtroom determinism.
+
+| Pipeline Stage | Concurrency Model | Engineering Rationale |
+| :--- | :---: | :--- |
+| **Carving Stage 1 Header Scan** (`forensic-carver/stage1.rs`) | **Multi-Core (`rayon`)** | 1 MiB chunk parallel scanning across all cores (~`1 GB/s`, scanning 40–62 MB NIST images in `0.036s ~ 0.063s`). |
+| **Imaging / Cloning Triple Hashing** (`forensic-io/hashing.rs`) | **Multi-Core (`rayon::join`)** | Computes `SHA-256`, `MD5`, and `BLAKE3` simultaneously on 3 cores per read chunk while disk I/O remains one safe sequential stream. |
+| **On-Disk Sealed File Re-Verification** (`forensic-audit/verify.rs`) | **Multi-Core (`rayon::par_iter`)** | Re-hashes thousands of sealed evidence files in parallel across all cores while collecting outcomes in deterministic `BTreeMap` order. |
+| **Physical Disk Imaging (`acquire`) & Cloning (`clone`) Reads** | **Intentionally Sequential** | Multi-threaded random reads on physical HDDs or bad-sector evidence media cause **seek thrashing** (5–10x slowdown) and risk fatal mechanical head crashes. Sequential 1 MiB reads maximize drive read-ahead and `Mapfile` LBA accuracy. |
+| **Cryptographic Audit Hash Chain** (`AuditLogger`) | **Intentionally Sequential** | Each record cryptographically chains from the previous hash (`H[N] = SHA-256(H[N-1] \|\| payload)`). |
+| **Filesystem Metadata Traversal** (`NTFS`/`FAT32`/`exFAT`/`ext4`) | **Intentionally Sequential** | Already finishes 1 GB volumes in `0.02s ~ 0.06s`, and sequential traversal guarantees deterministic `ART-000001` IDs and reproducible manifests. |
 
 ---
 

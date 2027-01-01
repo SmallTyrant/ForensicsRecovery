@@ -502,9 +502,21 @@ impl MultiHasher {
     }
 
     pub fn update(&mut self, bytes: &[u8]) {
-        self.sha256.update(bytes);
-        self.md5.update(bytes);
-        self.blake3.update(bytes);
+        // For large streaming chunks (>= 64 KiB), compute SHA-256, MD5, and BLAKE3 in parallel
+        // across CPU cores via rayon while keeping underlying disk reads strictly sequential.
+        if bytes.len() >= 64 * 1024 {
+            let sha = &mut self.sha256;
+            let md5 = &mut self.md5;
+            let blake3 = &mut self.blake3;
+            rayon::join(
+                || sha.update(bytes),
+                || rayon::join(|| md5.update(bytes), || blake3.update(bytes)),
+            );
+        } else {
+            self.sha256.update(bytes);
+            self.md5.update(bytes);
+            self.blake3.update(bytes);
+        }
     }
 
     pub fn finalize(self) -> MultiHashDigests {
