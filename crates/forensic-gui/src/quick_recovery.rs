@@ -71,6 +71,7 @@ impl BlockDevice for PartitionSliceDevice {
 /// Source target selectable in Quick (Standard) Recovery mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuickSourceKind {
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     LogicalDrive {
         drive_root: PathBuf,
         volume_path: String,

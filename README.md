@@ -3,22 +3,24 @@
 **한국어** | [English](README.en.md) | [日本語](README.ja.md)
 
 > **파일이 날아가서 급하게 복구하러 오셨나요?**  
-> 명령어를 몰라도 마우스 클릭만으로 따라 할 수 있는 👉 **[초보자용 GUI 복구 가이드 (USER_GUIDE.md)](docs/USER_GUIDE.md)** 를 먼저 보세요.
+> 명령어를 몰라도 마우스 클릭만으로 따라 할 수 있는 👉 **[초보자용 GUI 복구 가이드 (USER_GUIDE.md)](docs/USER_GUIDE.md)** | **[최신 Windows 실행 파일 다운로드 (Releases)](https://github.com/SmallTyrant/ForensicsRecovery/releases)**
 
-외부 C 라이브러리(`libtsk`, `libewf`) 의존성 없이 순수 Rust로 구현한 디스크 이미징·파일 복구·무결성 검증 도구입니다.  
-읽기 전용 입력, 배드섹터 Mapfile 분리 기록, SHA-256 해시 체인 감사 로그, Ed25519 서명 `CaseManifest` 봉인을 기본 동작으로 합니다.
+![ForensicsRecovery GUI 메인 화면](docs/images/01_gui_main.png)
 
-* **언어 / 라이선스:** Rust (Cargo Workspace), MIT OR Apache-2.0 듀얼 라이선스
-* **실행 파일:** `forensic-cli.exe` (CLI), `forensic-gui.exe` (네이티브 데스크톱 GUI)
-* **문서 기준 버전:** `v0.2.7`
+외부 C 라이브러리(`libtsk`, `libewf`) 의존성 없이 순수 Rust로 구현한 무료 디스크 이미징·파일 복구·무결성 검증 도구입니다.  
+읽기 전용 입력, 배드섹터 `Mapfile` 분리 기록, SHA-256 해시 체인 감사 로그, Ed25519 서명 `CaseManifest` 봉인을 기본 동작으로 합니다.
+
+- **언어 / 라이선스:** Rust (Cargo Workspace), MIT OR Apache-2.0 듀얼 라이선스 (용량 제한·유료 결제 없음)
+- **실행 파일:** `forensic-gui.exe` (네이티브 데스크톱 GUI), `forensic-cli.exe` (CLI)
+- **문서 기준 버전:** `v0.2.6`
 
 ---
 
 ## 목차
 
-1. [현재 상태 및 알려진 한계 (Limitations)](#1-현재-상태-및-알려진-한계-limitations)
+1. [시작 전 핵심 제약 (Limitations)](#1-시작-전-핵심-제약-limitations)
 2. [설치 및 실행](#2-설치-및-실행)
-3. [GUI 빠른 시작 (`forensic-gui.exe`)](#3-gui-빠른-시작-forensic-guiexe)
+3. [GUI 사용법 (`forensic-gui.exe`)](#3-gui-사용법-forensic-guiexe)
 4. [CLI 사용법 (`forensic-cli.exe`)](#4-cli-사용법-forensic-cliexe)
 5. [복구 모드 구분 및 원본 폴더 구조 복원](#5-복구-모드-구분-및-원본-폴더-구조-복원)
 6. [무결성 모델 및 설계 원칙](#6-무결성-모델-및-설계-원칙)
@@ -29,22 +31,29 @@
 
 ---
 
-## 1. 현재 상태 및 알려진 한계 (Limitations)
+## 1. 시작 전 핵심 제약 (Limitations)
 
-실무나 분쟁 증빙에 투입하기 전에 아래 제약을 먼저 확인해야 합니다.
+실무나 분쟁 증빙에 투입하기 전에 아래 핵심 제약을 먼저 확인해야 합니다.
 
-* **NIST 공식 인증 도구가 아님:** 하단의 검증 결과는 NIST가 인증한 결과가 아니라, 공개된 NIST CFReDS/CFTT 참조 이미지 11종(L0 기본 카빙 및 일부 DFR 케이스)을 대상으로 개발자가 수행한 **자체 재현 검증(Self-Validation)**입니다. L1/L2 단편화 카빙이나 모든 파일 포맷을 대표하지 않습니다.
-* **소프트웨어 읽기 전용의 한계:** `GENERIC_READ` / `O_RDONLY`는 본 프로세스의 쓰기만 차단합니다. 물리 디스크를 연결할 때 OS 자동 마운트나 파일 시스템 저널 리플레이로 발생하는 커널 쓰기는 막지 못하므로, 증거 수집 시 **하드웨어 쓰기 방지기(Write Blocker)**를 사용해야 합니다.
-* **일반 복구 모드(Standard Mode)의 증거 사용 금지:** GUI의 일반 복구 모드는 라이브 볼륨을 직접 스캔하며 감사 로그와 매니페스트를 생성하지 않습니다. 개인 편의 복구 전용이며 법적 증빙 목적으로 사용해서는 안 됩니다.
-* **서명 키·확인서·타임스탬프 제약 (`v0.2.7` 기준):**
-  * CLI는 사전 발급한 고정 감정인 키(`--signing-key-file`)를 지원하지만, GUI는 현재 일회용 세션 키(ephemeral key)만 사용합니다.
-  * 감사 로그의 UTC 시각은 실행 호스트 시계 기준입니다. 제3자 시점 증명이 필요하면 봉인된 `.manifest.json`에 대해 외부 공인 TSA로 RFC 3161 타임스탬프(`.tsr`)를 별도 발급해야 합니다.
-  * `evidence_certificate.html`은 현재 `recover` 명령에서만 생성됩니다(`acquire`/`clone`은 `.manifest.json` 및 `.sha256` 생성).
-* **포맷·기능 미지원 범위:**
-  * `clone` 명령은 현재 물리 디스크 직접 쓰기가 아니라 **파일 기반 대상(사전 생성된 대상 이미지 파일)**의 인플레이스 복제 및 Read-back 검증만 지원합니다.
-  * `.E01`은 EWF v1 **읽기 전용**이며(쓰기 미지원), 현재 단일 세그먼트 이미지(`103 MB`) 기준으로만 NIST 대조 검증되었습니다. EWF v2(`.Ex01`)는 미지원입니다.
-  * 미지원: BitLocker/LUKS/FileVault 복호화(헤더 탐지만 지원), NTFS LZNT1 압축, APFS/HFS+/ReFS 파싱, SSD TRIM으로 `0x00` 초기화된 블록 복구, 고도 단편화 파일 카빙.
-* **코드 서명:** 릴리즈 바이너리는 상용 EV 인증서로 서명되어 있지 않습니다. 소스 빌드 또는 릴리즈 `SHA256SUMS.txt` 대조를 권장합니다.
+- **NIST 공식 인증 도구가 아님:** 하단의 11종 검증은 NIST 공식 인증이 아니라 공개된 NIST CFReDS/CFTT 참조 이미지(L0 기본 카빙 및 일부 DFR 케이스)를 대상으로 개발자가 수행한 **자체 재현 검증(Self-Validation)**입니다.
+- **하드웨어 쓰기 방지기 필요:** 소프트웨어 `GENERIC_READ` / `O_RDONLY`는 본 프로세스의 쓰기만 차단하며 OS 자동 마운트·저널 리플레이 쓰기는 막지 못합니다. 증거 수집 시 반드시 **하드웨어 쓰기 방지기(Write Blocker)**를 사용해야 합니다.
+- **일반 복구 모드는 증거 제출용이 아님:** GUI 일반 복구 모드는 라이브 볼륨을 직접 스캔하며 감사 로그와 매니페스트를 생성하지 않습니다. 개인 편의 복구 전용입니다.
+- **SSD TRIM 블록 복구 불가:** 삭제 후 OS가 TRIM으로 `0x00` 초기화한 블록은 어떤 소프트웨어로도 복구할 수 없습니다.
+
+<details>
+<summary><b>세부 기술 제약 및 미지원 범위 펼치기 (v0.2.6 기준)</b></summary>
+
+- **서명 키·확인서·타임스탬프 제약:**
+  - CLI는 사전 발급한 고정 감정인 키(`--signing-key-file`)를 지원하지만, GUI는 현재 일회용 세션 키(ephemeral key)만 사용합니다.
+  - 감사 로그의 UTC 시각은 실행 호스트 시계 기준입니다. 제3자 시점 증명이 필요하면 봉인된 `.manifest.json`에 대해 외부 공인 TSA로 RFC 3161 타임스탬프(`.tsr`)를 별도 발급해야 합니다.
+  - `evidence_certificate.html`은 현재 `recover` 명령에서만 생성됩니다(`acquire`/`clone`은 `.manifest.json` 및 `.sha256` 생성).
+- **포맷·기능 미지원 범위:**
+  - `clone` 명령은 현재 물리 디스크 직접 쓰기가 아니라 **파일 기반 대상(사전 생성된 대상 이미지 파일)**의 인플레이스 복제 및 Read-back 검증만 지원합니다.
+  - `.E01`은 EWF v1 **읽기 전용**이며(쓰기 미지원), 현재 단일 세그먼트 이미지(`103 MB`) 기준으로만 NIST 대조 검증되었습니다. EWF v2(`.Ex01`)는 미지원입니다.
+  - 미지원: BitLocker/LUKS/FileVault 복호화(헤더 탐지만 지원), NTFS LZNT1 압축, APFS/HFS+/ReFS 파싱, 고도 단편화 파일 카빙.
+- **코드 서명:** 릴리즈 바이너리는 상용 EV 인증서로 서명되어 있지 않습니다. 소스 빌드 또는 릴리즈 `SHA256SUMS.txt` 대조를 권장합니다.
+
+</details>
 
 ---
 
@@ -52,8 +61,8 @@
 
 외부 런타임이나 시스템 SQLite 설치 없이 단일 명령으로 CLI와 GUI가 함께 빌드됩니다(`rusqlite` `bundled` feature 사용, Release 프로필 `lto = "fat"`, `codegen-units = 1`).
 
-* **사전 빌드 다운로드:** GitHub [Releases](https://github.com/SmallTyrant/ForensicsRecovery/releases) 페이지에서 `forensic-gui.exe`, `forensic-cli.exe`, `SHA256SUMS.txt` 다운로드
-* **소스 빌드:**
+- **사전 빌드 다운로드:** GitHub [Releases](https://github.com/SmallTyrant/ForensicsRecovery/releases) 페이지에서 `forensic-gui.exe`, `forensic-cli.exe`, `SHA256SUMS.txt` 다운로드
+- **소스 빌드:**
   ```powershell
   cargo build --release
   # 생성 경로:
@@ -62,52 +71,77 @@
   ```
 
 ### 실행 권한 기준 (Windows)
-* **일반 권한 실행:** 기존 이미지 파일(`.dd`/`.E01`/`.001`) 분석, 휴지통(`$Recycle.Bin`) 복구, 무결성 검증
-* **관리자 권한 실행 (`우클릭 → 관리자 권한으로 실행`):** 물리 디스크 조회(`list-devices`), 물리 드라이브 직접 이미징(`\\.\PhysicalDriveN`), 영구 삭제(`Shift+Delete`·휴지통 비움) 원시 볼륨 스캔
+- **일반 권한 실행:** 기존 이미지 파일(`.dd`/`.E01`/`.001`) 분석, 휴지통(`$Recycle.Bin`) 복구, 무결성 검증
+- **관리자 권한 실행 (`우클릭 → 관리자 권한으로 실행`):** 물리 디스크 조회(`list-devices`), 물리 드라이브 직접 이미징(`\\.\PhysicalDriveN`), 영구 삭제(`Shift+Delete`·휴지통 비움) 원시 볼륨 스캔
 
 ---
 
-## 3. GUI 빠른 시작 (`forensic-gui.exe`)
+## 3. GUI 사용법 (`forensic-gui.exe`)
 
 주요 버튼 우측의 `[?]`에서 동작과 주의사항을 확인할 수 있으며, 긴 작업 중에는 상단 배너의 `■ 작업 취소`로 백그라운드 작업을 안전하게 중단할 수 있습니다.
 
-### 시나리오 A: 삭제한 파일 빠르게 골라 복구하기 (일반 복구 모드)
+| 지금 상황 | 사용할 메뉴 | 핵심 특징 |
+| :--- | :--- | :--- |
+| 실수로 지운 파일·휴지통 비운 파일 복구 | **파일 복구 → 일반 복구 모드** | 생존 신호등·실시간 미리보기 확인 후 체크박스 선별 복원 |
+| "포맷해야 합니다" / RAW / 파티션 손상 USB·SD | **디스크 이미징 → 포렌식 복구 모드** | `.dd` 사본 확보 후 전체 복구·카빙 + `📁 원래 폴더 구조로 별도 복사` |
+| 복구 결과 1바이트 위변조 확인 | **무결성 검증** | 해시 체인·꼬리 절단·Ed25519 서명·실물 파일 전체 재해시 |
+
+<details>
+<summary><b>시나리오 A: 삭제한 파일 빠르게 골라 복구하기 — 일반 복구 모드 (클릭 순서 펼치기)</b></summary>
+
 > 개인 편의 복구 전용입니다. 원본과 **다른 드라이브**(외장 USB, `D:\` 등)를 저장 위치로 지정해야 합니다(동일 드라이브 저장은 자동 차단).
 
-1. `forensic-gui.exe` 실행(영구 삭제 복구 시 관리자 권한) → 상단 **파일 복구** → **일반 복구 모드** 선택
+1. `forensic-gui.exe` 실행(영구 삭제 복구 시 **우클릭 → 관리자 권한으로 실행**; Windows 파란 경고창이 뜨면 `추가 정보` → `실행`) → 상단 **파일 복구** → **일반 복구 모드** 선택
 2. 복구할 드라이브 또는 이미지(`.dd`/`.E01`/`.001`) 선택 후 스캔
 3. 목록에서 **생존 예측 신호등**(`● 유망` / `▲ 주의` / `■ 소실/0`)과 행 우측 **미리보기**(이미지 썸네일·텍스트·256B Hex) 확인
 4. 필요한 파일 체크 → 다른 드라이브의 저장 폴더 지정 → 필요 시 `원래 폴더 구조 그대로 복원` / `복구 내역서(HTML)` 체크 → **▶ 선택한 파일 복구하기**
 5. 완료 후 행 상태 확인(`✓ 해시 일치` / `⚠ 덮어쓰기·손상` / `✗ 복구 실패`). 스캔 결과가 0건이면 화면 전환 버튼으로 포렌식 전체 영역 카빙으로 이동합니다.
 
-### 시나리오 B: RAW·파티션 손상·포맷 디스크 복구 (포렌식 모드)
+</details>
+
+<details>
+<summary><b>시나리오 B: RAW·파티션 손상·포맷 디스크 복구 — 포렌식 모드 (클릭 순서 펼치기)</b></summary>
+
 > Windows가 띄우는 **"포맷해야 합니다"**, **"디스크 초기화"**, `chkdsk /f`는 원본 메타데이터를 덮어쓰므로 절대 실행하지 마세요.  
 > 증거 목적이라면 반드시 **하드웨어 쓰기 방지기(Write Blocker)**를 거쳐 연결하고, 일반 복구 목적이라도 연결 전 OS 자동 마운트 차단(`diskpart`에서 `automount disable`)을 권장합니다.
 
 1. **원본 사본 생성 (디스크 이미징):**
-   * **저장장치 목록**에서 손상 디스크의 모델명·용량을 확인하고 **이미징 원본으로 선택** 클릭
-   * **디스크 이미징** 화면에서 다른 정상 드라이브에 저장할 `.dd` 경로 지정 (저장 드라이브가 FAT32면 `분할 이미지` 체크 후 `2048 MB` 등 설정)
-   * `쓰기 완료 후 전체 이미지 재읽기 검증 수행` 유지 → **▶ 이미징 시작하기** → 완료 후 원본 디스크 분리
+   - **저장장치 목록**에서 손상 디스크의 모델명·용량을 확인하고 **이미징 원본으로 선택** 클릭
+   - **디스크 이미징** 화면에서 다른 정상 드라이브에 저장할 `.dd` 경로 지정 (저장 드라이브가 FAT32면 `분할 이미지` 체크 후 `2048 MB` 등 설정)
+   - `쓰기 완료 후 전체 이미지 재읽기 검증 수행` 유지 → **▶ 이미징 시작하기** → 완료 후 원본 디스크 분리
 2. **볼륨 진단 (선택):**
-   * **볼륨 진단**에서 생성된 `.dd` 선택 → `512바이트 전 섹터 정밀 딥 스캔` 체크 → **▶ 볼륨 진단 실행**
-   * 백업 GPT 또는 살아남은 FAT32/exFAT/NTFS/ext4 오프셋과 암호화 볼륨(BitLocker/LUKS/APFS) 여부를 확인합니다.
+   - **볼륨 진단**에서 생성된 `.dd` 선택 → `512바이트 전 섹터 정밀 딥 스캔` 체크 → **▶ 볼륨 진단 실행**
+   - 백업 GPT 또는 살아남은 FAT32/exFAT/NTFS/ext4 오프셋과 암호화 볼륨(BitLocker/LUKS/APFS) 여부를 확인합니다.
 3. **포렌식 복구 실행:**
-   * **파일 복구 → 포렌식 복구 모드**에서 `.dd`(또는 `.E01`/`.001`) 선택 (같은 폴더의 `.mapfile.json` 자동 연결)
-   * 저장 폴더 지정 → `비할당 영역 정밀 카빙 포함` 및 `복구 파일 명세서 자동 생성` 체크 (볼륨이 전혀 잡히지 않았으면 `전체 영역 강제 카빙` 체크) → **▶ 복구 시작하기**
+   - **파일 복구 → 포렌식 복구 모드**에서 `.dd`(또는 `.E01`/`.001`) 선택 (같은 폴더의 `.mapfile.json` 자동 연결)
+   - 저장 폴더 지정 → `비할당 영역 정밀 카빙 포함` 및 `복구 파일 명세서 자동 생성` 체크 (볼륨이 전혀 잡히지 않았으면 `전체 영역 강제 카빙` 체크) → **▶ 복구 시작하기**
+4. **원래 폴더·파일명으로 꺼내기 (선택):**
+   - 복구 완료 후 결과 영역의 **`📁 원래 폴더 구조로 별도 복사`** 버튼을 눌러 별도 작업 폴더로 복사합니다. (`recovered/` 증적 원본 폴더는 건드리지 않고 그대로 보존됩니다.)
 
-### 시나리오 C: 복구 결과 위변조 검증 (무결성 검증 탭)
+</details>
+
+<details>
+<summary><b>시나리오 C: 복구 결과 위변조 검증 — 무결성 검증 탭 (클릭 순서 펼치기)</b></summary>
+
 1. 상단 **무결성 검증** 탭 이동
 2. `recover.audit.jsonl`(또는 `evidence.dd.audit.jsonl`)과 짝이 되는 `.manifest.json` 선택
 3. 별도 보관한 64자리 Ed25519 공개키(`.pubkey.hex`) 입력 → **▶ 무결성 검증 실행**
-   * 해시 체인 연결성, 로그 1바이트 변조, 중간 삭제, 꼬리 절단(Tail Truncation), Ed25519 서명, 온디스크 실물 파일(`files/*`, `exports/*`) 전체 SHA-256을 일괄 검증합니다.
-   * 공개키를 비워두면 매니페스트 내장 키로만 대조하며 `EMBEDDED_MANIFEST_PUBKEY_ONLY` 경고가 표시됩니다.
+   - 해시 체인 연결성, 로그 1바이트 변조, 중간 삭제, 꼬리 절단(Tail Truncation), Ed25519 서명, 온디스크 실물 파일(`files/*`, `exports/*`) 전체 SHA-256을 일괄 검증합니다.
+   - 공개키를 비워두면 매니페스트 내장 키로만 대조하며 `EMBEDDED_MANIFEST_PUBKEY_ONLY` 경고가 표시됩니다.
+
+</details>
+
+![포렌식 복구 완료 및 무결성 검증 화면](docs/images/04_forensic_verify.png)
+
+<details>
+<summary><b>GUI 전체 메뉴 요약 및 포렌식 복구 출력 폴더 구조 펼치기</b></summary>
 
 ### GUI 메뉴 요약
 
 | 메뉴 | 역할 |
 | :--- | :--- |
 | **홈** | 6개 핵심 작업 카드 바로가기 |
-| **파일 복구** | **일반 복구 모드**(미리보기·선별 복원) / **포렌식 복구 모드**(이미지+맵파일 전체 복구·카빙·증적 생성) |
+| **파일 복구** | **일반 복구 모드**(미리보기·선별 복원) / **포렌식 복구 모드**(이미지+맵파일 전체 복구·카빙·증적 생성·원래 폴더 구조 별도 복사) |
 | **디스크 이미징** | 물리 디스크/이미지를 단일·분할 RAW(`.dd`/`.001`)로 멀티패스 복제 + `.mapfile.json` 생성 |
 | **볼륨 진단** | 손상된 MBR/GPT 백업 복원 후보, VBR·슈퍼블록 오프셋, 암호화 볼륨 헤더 진단 |
 | **이미지 복제** | 사전 생성된 대상 이미지 파일에 인플레이스 복제(8자리 확인 토큰 필수) + Read-back 해시 검증 |
@@ -133,7 +167,9 @@ D:\cases\CASE-001\recovered\
 └─ recover.manifest.json.pubkey.hex     # 검증용 64자리 Ed25519 공개키
 ```
 
-> `recovered\files\` 내부 파일의 이름을 바꾸거나 삭제하면 `verify-audit` 검증이 실패합니다. 원래 폴더·파일명 구조로 사용하려면 `recovered\`는 그대로 보관하고, [5절의 PowerShell 스크립트](#artifactscsv-기반-원본-폴더-구조-복사-스크립트-powershell)로 별도 폴더에 복사해 복원하세요.
+> `recovered\files\` 내부 파일의 이름을 바꾸거나 삭제하면 `verify-audit` 검증이 실패합니다. 원래 폴더·파일명 구조로 사용하려면 `recovered\`는 그대로 보관하고, GUI의 **`📁 원래 폴더 구조로 별도 복사`** 버튼(또는 5절의 PowerShell 스크립트)을 사용하세요.
+
+</details>
 
 ---
 
@@ -206,7 +242,13 @@ D:\cases\CASE-001\recovered\
 | **스캔 제한** | 메모리 보호를 위해 1회 최대 200만 레코드 상한 | 전체 순회 (상한 없음) |
 | **증거 제출 적합성** | **부적합** (라이브 볼륨 변조 가능, 해시 체인 없음) | 절차 준수 + 공인 TSA + 표준 도구 교차 검증 시 활용 가능 |
 
-### `artifacts.csv` 기반 원본 폴더 구조 복사 스크립트 (PowerShell)
+### 포렌식 복구 결과를 원래 폴더·파일명으로 복사하기
+
+- **GUI 사용 시 (권장):** 포렌식 복구 완료 화면의 **`📁 원래 폴더 구조로 별도 복사`** 버튼을 클릭하고 빈 대상 폴더를 선택하면, 봉인된 `recovered/` 폴더를 건드리지 않고 원래 경로와 파일명으로 안전하게 복사합니다(`Failed`/`ZeroedOrTrimmed` 제외, Windows 예약어·긴 경로 자동 처리).
+- **CLI / 자동화 환경:** 아래 PowerShell 스크립트로 동일한 복사 작업을 수행할 수 있습니다.
+
+<details>
+<summary><b>CLI·자동화용 PowerShell 일괄 복원 스크립트 펼치기 (`artifacts.csv` 기반)</b></summary>
 
 봉인된 `recovered/` 디렉터리는 건드리지 않고 별도 경로로 복사합니다. 다른 드라이브나 PC로 폴더를 옮긴 경우에도 `artifacts.csv` 기준 상대 경로로 동작하며, Windows 예약어(`CON`, `NUL`, `PRN`, `COM1` 등)와 260자 긴 경로를 안전하게 처리합니다.
 
@@ -279,6 +321,8 @@ foreach ($row in $rows) {
 Write-Host "복원 완료: 복사 $copied 건 / 제외 $skipped 건 -> $RestoreDir"
 ```
 
+</details>
+
 ---
 
 ## 6. 무결성 모델 및 설계 원칙
@@ -291,8 +335,8 @@ Write-Host "복원 완료: 복사 $copied 건 / 제외 $skipped 건 -> $RestoreD
 5. **경로 안전화:** 복구 파일은 원본 경로를 OS 경로에 직접 결합하지 않고 `<output-dir>/files/ART-XXXXXX__<sanitized_name>`으로 저장해 Path Traversal(`..`) 및 Windows 예약어(`CON`, `NUL` 등) 충돌을 차단합니다.
 
 ### 병렬 처리와 순차 실행 분리
-* **멀티코어 병렬 (`rayon`):** 비할당 영역 1단계 시그니처 스캔, 3종 해시(SHA-256/MD5/BLAKE3) 동시 연산, 온디스크 복구 파일 전수 재해시(결과는 `BTreeMap`으로 결정론적 정렬).
-* **단일 순차 실행:** 물리 디스크 I/O(배드섹터 디스크의 헤드 탐색 경합 및 추가 손상 방지), 해시 체인 감사 로그 기록, 파일 시스템 메타데이터 트리 순회(실행 간 동일한 `ART-XXXXXX` 번호 보장).
+- **멀티코어 병렬 (`rayon`):** 비할당 영역 1단계 시그니처 스캔, 3종 해시(SHA-256/MD5/BLAKE3) 동시 연산, 온디스크 복구 파일 전수 재해시(결과는 `BTreeMap`으로 결정론적 정렬).
+- **단일 순차 실행:** 물리 디스크 I/O(배드섹터 디스크의 헤드 탐색 경합 및 추가 손상 방지), 해시 체인 감사 로그 기록, 파일 시스템 메타데이터 트리 순회(실행 간 동일한 `ART-XXXXXX` 번호 보장).
 
 ---
 
@@ -300,14 +344,14 @@ Write-Host "복원 완료: 복사 $copied 건 / 제외 $skipped 건 -> $RestoreD
 
 ```text
 crates/
-├─ forensic-core/       # BlockDevice, FileSystemAdapter trait, 7단계 RecoveryStatus, ArtifactRecord, 경로 안전화
+├─ forensic-core/       # BlockDevice, FileSystemAdapter trait, 7단계 RecoveryStatus, ArtifactRecord, 경로 안전화, 원본 구조 복사 엔진
 ├─ forensic-audit/      # 해시 체인 AuditLogger, CaseManifest, Ed25519 서명/검증, 온디스크 실물 파일 재검증
 ├─ forensic-io/         # 4096B AlignedBuffer, FileBlockDevice, 분할 RAW 리더, 순수 Rust EWF v1 리더, RawDiskDevice, Mapfile, 멀티패스 이미저, 파일 이미지 클로너
 ├─ forensic-partition/  # MBR/EBR, GPT + 백업 GPT CRC32 교차 검증, 1MB/512B VBR·슈퍼블록 헌터, 암호화 헤더 탐지
 ├─ forensic-fs/         # 순수 Rust FAT32, exFAT, NTFS($MFT Fixup Array), ext2/ext3/ext4 어댑터
 ├─ forensic-carver/     # 2단계 병렬 스캔 + 스트리밍 전방 추출 카버 (JPEG/PNG/HEIC/HWP/HWPX/PDF/ZIP/OOXML/7z/MP4/MOV)
 ├─ forensic-cli/        # CLI 인터페이스, CSV/JSONL/SQLite(bundled)/HTML 내보내기
-└─ forensic-gui/        # 네이티브 데스크톱 GUI (일반 복구 / 포렌식 복구 / 이미징 / 진단 / 무결성 검증)
+└─ forensic-gui/        # 네이티브 데스크톱 GUI (일반 복구 / 포렌식 복구 / 이미징 / 진단 / 무결성 검증 / 원본 구조 복사)
 ```
 
 ---
@@ -317,10 +361,10 @@ crates/
 > **검증 성격 명시:** 아래 결과는 NIST 공식 인증이 아니며, 공개된 [CFReDS Archive](https://cfreds-archive.nist.gov/) 참조 이미지 11종에 대해 개발자가 직접 실행한 **자체 재현 검증**입니다. 검증 환경: Windows 11, 16 logical cores, `cargo build --release` (`lto = "fat"`). 이미지별 원본 SHA-256과 재현 절차는 `VALIDATION.md`에 분리 기록하는 것을 원칙으로 합니다.
 
 ### 요약 지표
-* **입력 이미지 불변성 (`Before SHA-256 == After SHA-256`):** 11 / 11 일치
-* **감사 체인·서명·온디스크 파일 재검증 (`verify-audit --pubkey`):** 11 / 11 통과
-* **EWF v1 읽기 비트 일치 (`Cfreds-utf-8.E01` vs `Cfreds001A001.dd`):** 103,219,200 B 일치 (`ae220d69...61ceaa9`, CLI 0.15s / GUI 재읽기 검증 포함 0.563s)
-* **Carving L0 4종 (본 도구 지원 포맷 기준 정답 파일 12건):** 12 / 12 SHA-256 일치, 오탐 0건 (이미지 내 미지원 포맷은 제외된 분모임)
+- **입력 이미지 불변성 (`Before SHA-256 == After SHA-256`):** 11 / 11 일치
+- **감사 체인·서명·온디스크 파일 재검증 (`verify-audit --pubkey`):** 11 / 11 통과
+- **EWF v1 읽기 비트 일치 (`Cfreds-utf-8.E01` vs `Cfreds001A001.dd`):** 103,219,200 B 일치 (`ae220d69...61ceaa9`, CLI 0.15s / GUI 재읽기 검증 포함 0.563s)
+- **Carving L0 4종 (본 도구 지원 포맷 기준 정답 파일 12건):** 12 / 12 SHA-256 일치, 오탐 0건 (이미지 내 미지원 포맷은 제외된 분모임)
 
 ### 이미지별 실측 내역 (CLI 기준)
 
@@ -343,15 +387,15 @@ GUI(`forensic-gui.exe`) 동일 11종 연속 실행 시 총 소요 시간 8.05s, 
 
 ## 9. 지원 포맷 요약
 
-* **이미지 읽기:** 단일 RAW(`.dd`, `.img`, `.raw`), 분할 RAW(`.001`, `.002`, …), EnCase EWF v1(`.E01`, `.E02`, …)
-* **이미지 쓰기:** 단일/분할 RAW(`.dd`, `.001`, …)
-* **파일 시스템:** FAT32, exFAT, NTFS(표준 `$MFT` Resident/Non-resident), ext2/ext3/ext4
-* **카빙 (2단계 구조 검증):** JPEG(EXIF 썸네일 조기 절단 방지), PNG, HEIC, HWP(OLE2), HWPX, PDF(Linearized 포함), ZIP, DOCX, XLSX, PPTX, 7z, MP4, MOV(QuickTime `ftyp`)
-* **암호화 볼륨 헤더 탐지:** BitLocker(`-FVE-FS-`), LUKS1/LUKS2, Apple APFS/FileVault
+- **이미지 읽기:** 단일 RAW(`.dd`, `.img`, `.raw`), 분할 RAW(`.001`, `.002`, …), EnCase EWF v1(`.E01`, `.E02`, …)
+- **이미지 쓰기:** 단일/분할 RAW(`.dd`, `.001`, …)
+- **파일 시스템:** FAT32, exFAT, NTFS(표준 `$MFT` Resident/Non-resident), ext2/ext3/ext4
+- **카빙 (2단계 구조 검증):** JPEG(EXIF 썸네일 조기 절단 방지), PNG, HEIC, HWP(OLE2), HWPX, PDF(Linearized 포함), ZIP, DOCX, XLSX, PPTX, 7z, MP4, MOV(QuickTime `ftyp`)
+- **암호화 볼륨 헤더 탐지:** BitLocker(`-FVE-FS-`), LUKS1/LUKS2, Apple APFS/FileVault
 
 ---
 
 ## 10. 라이선스 및 법적 범위 고지
 
-* **라이선스:** MIT 또는 Apache-2.0 듀얼 라이선스 ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md))
-* **법적 범위 고지:** 본 도구는 기술적 복제·복구 및 해시·감사 로그 기록을 보조하는 소프트웨어입니다. 법적 증거능력은 수집 절차의 적법성(권한, 당사자 참여권, 하드웨어 쓰기 방지기 사용 등), 외부 시점 증명 및 관할 법원의 판단에 따르며, 도구의 사용만으로 법적 효력이 보장되지 않습니다. 분쟁 제출 시 `FTK Imager`, `The Sleuth Kit` 등 기존 표준 도구와의 해시 교차 검증을 권장합니다.
+- **라이선스:** MIT 또는 Apache-2.0 듀얼 라이선스 ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md))
+- **법적 범위 고지:** 본 도구는 기술적 복제·복구 및 해시·감사 로그 기록을 보조하는 소프트웨어입니다. 법적 증거능력은 수집 절차의 적법성(권한, 당사자 참여권, 하드웨어 쓰기 방지기 사용 등), 외부 시점 증명 및 관할 법원의 판단에 따르며, 도구의 사용만으로 법적 효력이 보장되지 않습니다. 분쟁 제출 시 `FTK Imager`, `The Sleuth Kit` 등 기존 표준 도구와의 해시 교차 검증을 권장합니다.

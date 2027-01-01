@@ -468,6 +468,8 @@ fn output_safety_blocks_same_file_same_device_and_child_paths() -> TestResult {
         r"\\.\physicaldrive0"
     ));
     assert!(!is_same_or_child_raw_device("/dev/sda", "/dev/sdb1"));
+    // Drive letters are only resolvable on Windows hosts      // 추가
+    #[cfg(windows)]
     assert!(matches!(
         validate_output_isolation(r"\\.\E:", None, std::path::Path::new(r"E:\cases\out.dd")),
         Err(IoError::OutputSafetyViolation { .. })
