@@ -16,7 +16,8 @@ use forensic_core::RecoveryStatus;
 
 use crate::i18n::{ui_text, GuiSettings, HelpId, UiLanguage};
 use crate::quick_recovery::{
-    QuickDeletedItem, QuickDiskChoice, QuickItemRecoveryResult, QuickSourceKind, QuickVerifyStatus,
+    check_quick_output_dir_conflict, QuickDeletedItem, QuickDiskChoice, QuickItemRecoveryResult,
+    QuickSourceKind, QuickVerifyStatus,
 };
 use crate::theme::{
     apply_language_fonts, configure_cjk_fonts_and_light_theme, format_human_bytes, status_badge,
@@ -87,11 +88,13 @@ pub struct ForensicGuiApp {
     recover_sub_mode: RecoverSubMode,
     quick_disks: Vec<QuickDiskChoice>,
     quick_selected_disk_id: Option<String>,
+    quick_selected_source: Option<QuickSourceKind>,
     quick_deleted_items: Vec<QuickDeletedItem>,
     quick_item_results: BTreeMap<String, QuickItemRecoveryResult>,
     quick_include_active: bool,
     quick_entry_filter: QuickEntryFilter,
     quick_scan_note: Option<String>,
+    quick_outdir_error: Option<String>,
     quick_has_scanned: bool,
     quick_search: String,
     quick_output_dir: String,
@@ -164,11 +167,13 @@ impl ForensicGuiApp {
             recover_sub_mode: RecoverSubMode::Standard,
             quick_disks: Vec::new(),
             quick_selected_disk_id: None,
+            quick_selected_source: None,
             quick_deleted_items: Vec::new(),
             quick_item_results: BTreeMap::new(),
             quick_include_active: false,
             quick_entry_filter: QuickEntryFilter::All,
             quick_scan_note: None,
+            quick_outdir_error: None,
             quick_has_scanned: false,
             quick_search: String::new(),
             quick_output_dir: String::new(),
@@ -274,6 +279,21 @@ impl ForensicGuiApp {
         self.job_started_at = Some(Instant::now());
         self.job_cancel_flag = Some(cancel);
         self.quick_selected_disk_id = Some(source.display_key());
+        self.quick_selected_source = Some(source.clone());
+        // If the currently entered output folder resides on the newly selected source drive, clear it immediately!
+        if !self.quick_output_dir.trim().is_empty() {
+            let out_p = PathBuf::from(self.quick_output_dir.trim());
+            if let Some(conflict) = check_quick_output_dir_conflict(&source, &out_p) {
+                self.quick_output_dir.clear();
+                let t = ui_text(self.lang());
+                self.quick_outdir_error =
+                    Some(format!("[{conflict}] {}", t.quick_same_drive_blocked));
+            } else {
+                self.quick_outdir_error = None;
+            }
+        } else {
+            self.quick_outdir_error = None;
+        }
         self.quick_item_results.clear();
         self.last_outcome = None;
         self.quick_rx = Some(rx);
@@ -1504,7 +1524,12 @@ impl ForensicGuiApp {
                     ui.add_space(4.0);
                     let has_outcome =
                         self.running_job_label.is_some() || self.last_outcome.is_some();
-                    let reserved_bottom = if has_outcome { 195.0 } else { 118.0 };
+                    let extra_err = if self.quick_outdir_error.is_some() {
+                        36.0
+                    } else {
+                        0.0
+                    };
+                    let reserved_bottom = (if has_outcome { 195.0 } else { 118.0 }) + extra_err;
                     let list_height = (ui.available_height() - reserved_bottom).max(110.0);
                     let results_map = &self.quick_item_results;
 
@@ -1706,7 +1731,24 @@ impl ForensicGuiApp {
                 ui.separator();
                 ui.add_space(6.0);
 
-                // Step 3: Output folder & Recover Selected button
+                // Step 3: Output folder & Recover Selected button (with live same-drive prevention)
+                let live_conflict = self.quick_selected_source.as_ref().and_then(|src| {
+                    let trimmed = self.quick_output_dir.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        check_quick_output_dir_conflict(src, Path::new(trimmed))
+                    }
+                });
+                if live_conflict.is_some() {
+                    if let Some(ref conflict) = live_conflict {
+                        self.quick_outdir_error =
+                            Some(format!("[{conflict}] {}", t.quick_same_drive_blocked));
+                    }
+                } else if !self.quick_output_dir.trim().is_empty() {
+                    self.quick_outdir_error = None;
+                }
+
                 Self::render_form_row(ui, |ui| {
                     Self::render_form_label(ui, t.quick_outdir_label, true);
                     Self::render_form_text_input(
@@ -1721,13 +1763,44 @@ impl ForensicGuiApp {
                         HelpId::PickRecoverOutputDir,
                     ) {
                         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                            self.quick_output_dir = dir.display().to_string();
+                            if let Some(conflict) = self
+                                .quick_selected_source
+                                .as_ref()
+                                .and_then(|src| check_quick_output_dir_conflict(src, &dir))
+                            {
+                                // Reject selecting a folder on the same source drive immediately!
+                                self.quick_output_dir.clear();
+                                self.quick_outdir_error =
+                                    Some(format!("[{conflict}] {}", t.quick_same_drive_blocked));
+                            } else {
+                                self.quick_output_dir = dir.display().to_string();
+                                self.quick_outdir_error = None;
+                            }
                         }
                     }
                 });
 
-                ui.add_space(8.0);
-                let ready = selected_count > 0 && !self.quick_output_dir.trim().is_empty();
+                if let Some(ref err_msg) = self.quick_outdir_error {
+                    Frame::NONE
+                        .fill(BADGE_RED_BG)
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(10, 5))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(239, 68, 68)))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(format!("🚫 {err_msg}"))
+                                    .size(12.4)
+                                    .strong()
+                                    .color(BADGE_RED_FG),
+                            );
+                        });
+                    ui.add_space(4.0);
+                }
+
+                ui.add_space(6.0);
+                let ready = selected_count > 0
+                    && !self.quick_output_dir.trim().is_empty()
+                    && live_conflict.is_none();
                 let run_label = format!("{} ({selected_count})", t.quick_btn_recover_selected);
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), ACTION_BTN_SIZE.y),

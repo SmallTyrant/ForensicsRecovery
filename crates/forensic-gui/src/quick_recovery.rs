@@ -533,26 +533,64 @@ fn windows_drive_prefix_lower(path: &Path) -> Option<String> {
     None
 }
 
+/// Checks whether `output_dir` conflicts with `source` (same drive letter, same physical disk,
+/// or inside the source path). Returns `Some(drive_or_reason)` when blocked, `None` when safe.
+pub fn check_quick_output_dir_conflict(
+    source: &QuickSourceKind,
+    output_dir: &Path,
+) -> Option<String> {
+    if output_dir.as_os_str().is_empty() {
+        return None;
+    }
+    match source {
+        QuickSourceKind::LogicalDrive {
+            drive_root,
+            volume_path,
+        } => {
+            if let (Some(src_drv), Some(out_drv)) = (
+                windows_drive_prefix_lower(drive_root),
+                windows_drive_prefix_lower(output_dir),
+            ) {
+                if src_drv == out_drv {
+                    return Some(src_drv.to_ascii_uppercase());
+                }
+            }
+            if validate_output_isolation(volume_path, Some(drive_root), output_dir).is_err() {
+                return Some(drive_root.display().to_string());
+            }
+            None
+        }
+        QuickSourceKind::PhysicalDisk { device_path } => {
+            if validate_output_isolation(device_path, None, output_dir).is_err() {
+                return Some(device_path.clone());
+            }
+            None
+        }
+        QuickSourceKind::ImageFile { path } => {
+            if validate_output_isolation(&path.display().to_string(), Some(path), output_dir)
+                .is_err()
+            {
+                return Some(path.display().to_string());
+            }
+            None
+        }
+    }
+}
+
 fn validate_quick_item_output_safety(
     backing: &QuickItemBacking,
     output_dir: &Path,
 ) -> Result<(), String> {
     match backing {
-        QuickItemBacking::FilesystemEntry { source, .. } => match source {
-            QuickSourceKind::LogicalDrive {
-                drive_root,
-                volume_path,
-            } => validate_output_isolation(volume_path, Some(drive_root), output_dir)
-                .map_err(|e| format!("Safety block: {e}")),
-            QuickSourceKind::PhysicalDisk { device_path } => {
-                validate_output_isolation(device_path, None, output_dir)
-                    .map_err(|e| format!("Safety block: {e}"))
+        QuickItemBacking::FilesystemEntry { source, .. } => {
+            if let Some(conflict) = check_quick_output_dir_conflict(source, output_dir) {
+                return Err(format!(
+                    "Safety block: output folder '{}' cannot be on the same source drive/device ({conflict}). Please choose a different drive.",
+                    output_dir.display()
+                ));
             }
-            QuickSourceKind::ImageFile { path } => {
-                validate_output_isolation(&path.display().to_string(), Some(path), output_dir)
-                    .map_err(|e| format!("Safety block: {e}"))
-            }
-        },
+            Ok(())
+        }
         QuickItemBacking::RecycleBinFile { data_file_path } => {
             validate_output_isolation(
                 &data_file_path.display().to_string(),
@@ -561,21 +599,17 @@ fn validate_quick_item_output_safety(
             )
             .map_err(|e| format!("Safety block: {e}"))?;
 
-            // Also strictly block saving onto the same Windows volume drive as `$Recycle.Bin`
+            // Strictly block saving onto the same Windows volume drive as `$Recycle.Bin`
             if let (Some(src_drv), Some(out_drv)) = (
                 windows_drive_prefix_lower(data_file_path),
                 windows_drive_prefix_lower(output_dir),
             ) {
                 if src_drv == out_drv {
-                    // Only block real `$Recycle.Bin` drive volumes so synthetic temp-dir tests remain unaffected if needed
-                    let path_lower = data_file_path.display().to_string().to_ascii_lowercase();
-                    if path_lower.contains("$recycle.bin") {
-                        return Err(format!(
-                            "Safety block: output folder '{}' is on the same drive ({}) as the source volume. Please choose a folder on a different drive (e.g. external USB or another partition) to avoid overwriting deleted data.",
-                            output_dir.display(),
-                            src_drv.to_ascii_uppercase()
-                        ));
-                    }
+                    return Err(format!(
+                        "Safety block: output folder '{}' is on the same drive ({}) as the source volume. Please choose a folder on a different drive (e.g. external USB or another partition) to avoid overwriting deleted data.",
+                        output_dir.display(),
+                        src_drv.to_ascii_uppercase()
+                    ));
                 }
             }
             Ok(())

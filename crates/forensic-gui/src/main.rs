@@ -343,6 +343,22 @@ mod tests {
                 !same_drive_target.exists(),
                 "must not create output directory before safety block"
             );
+
+            // Also verify GUI live conflict helper blocks `C:\` -> `C:\...` immediately while allowing `D:\...`
+            let c_src = QuickSourceKind::LogicalDrive {
+                drive_root: std::path::PathBuf::from(r"C:\"),
+                volume_path: String::from(r"\\.\C:"),
+            };
+            assert!(crate::quick_recovery::check_quick_output_dir_conflict(
+                &c_src,
+                std::path::Path::new(r"C:\Users\demo\recovered"),
+            )
+            .is_some());
+            assert!(crate::quick_recovery::check_quick_output_dir_conflict(
+                &c_src,
+                std::path::Path::new(r"D:\recovered"),
+            )
+            .is_none());
         }
 
         Ok(())
