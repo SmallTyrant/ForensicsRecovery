@@ -13,8 +13,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use forensic_audit::{
     compute_file_sha256, current_binary_sha256, current_utc_iso8601, sign_manifest,
     verify_chain_with_manifest, verify_exported_files_on_disk, verify_manifest_signature,
-    AuditError, AuditLogger, AuditSessionConfig, CaseManifest, Ed25519KeyPair, ToolEnvironment,
-    ACTION_SESSION_END,
+    verify_rfc3161_tsr, write_rfc3161_query_for_file, AuditError, AuditLogger, AuditSessionConfig,
+    CaseManifest, Ed25519KeyPair, ToolEnvironment, ACTION_SESSION_END,
 };
 use forensic_carver::{carve_device_to_dir, CarveScope, CarverConfig, CarverError};
 use forensic_core::{
@@ -95,6 +95,14 @@ pub enum Commands {
 
     /// Generates a persistent examiner Ed25519 keypair (`<output>` secret key + `<output>.pub` public key).
     Keygen {
+        #[arg(long)]
+        output: PathBuf,
+    },
+
+    /// Generates a standard RFC 3161 SHA-256 Timestamp Query (`.tsq`) for a sealed `CaseManifest` file.
+    TsaQuery {
+        #[arg(long)]
+        manifest: PathBuf,
         #[arg(long)]
         output: PathBuf,
     },
@@ -182,7 +190,8 @@ pub enum Commands {
         signing_key_file: Option<PathBuf>,
     },
 
-    /// Verifies an append-only `.jsonl` hash-chain audit log against its sealed `CaseManifest` (and optional Ed25519 `--pubkey`).
+    /// Verifies an append-only `.jsonl` hash-chain audit log against its sealed `CaseManifest`
+    /// (and optional Ed25519 `--pubkey` and RFC 3161 `--tsr` / `--tsa-ca`).
     VerifyAudit {
         #[arg(long)]
         audit_log: PathBuf,
@@ -190,6 +199,12 @@ pub enum Commands {
         manifest: PathBuf,
         #[arg(long)]
         pubkey: Option<String>,
+        /// Optional RFC 3161 `.tsr` timestamp response token sealing `manifest`.
+        #[arg(long)]
+        tsr: Option<PathBuf>,
+        /// Optional TSA Root/Intermediate CA PEM bundle for full X.509 signature verification of `--tsr`.
+        #[arg(long)]
+        tsa_ca: Option<PathBuf>,
     },
 }
 
@@ -302,6 +317,22 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
                 pub_path.display()
             ));
             out.push_str(&format!("Public Key Hex: {pub_hex}\n"));
+            out.push_str(&footer);
+            Ok(out)
+        }
+
+        Commands::TsaQuery { manifest, output } => {
+            let manifest_sha = write_rfc3161_query_for_file(&manifest, &output)?;
+            let mut out = String::from("=== RFC 3161 Timestamp Query (.tsq) Generated ===\n");
+            out.push_str(&format!("Target Manifest: {}\n", manifest.display()));
+            out.push_str(&format!("Manifest SHA-256: {manifest_sha}\n"));
+            out.push_str(&format!("TSQ Output File: {}\n", output.display()));
+            out.push_str("Submit to a public RFC 3161 TSA (example FreeTSA):\n");
+            out.push_str(&format!(
+                "  curl -H \"Content-Type: application/timestamp-query\" --data-binary \"@{}\" https://freetsa.org/tsr -o \"{}.tsr\"\n",
+                output.display(),
+                manifest.display()
+            ));
             out.push_str(&footer);
             Ok(out)
         }
@@ -873,6 +904,7 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
             let cert_html_path = output_dir.join("evidence_certificate.html");
             let cert_utc = current_utc_iso8601();
             let src_desc = input.display().to_string();
+            let audit_head_seq = audit.last_seq();
             let audit_head_before_cert = audit.last_event_hash().to_string();
             export_court_certificate_html(
                 &cert_html_path,
@@ -884,6 +916,7 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
                     source_sha256: source_image_sha256.as_deref(),
                     manifest_pubkey_hex: Some(&session_pubkey_hex),
                     key_mode_label: Some(key_mode_label),
+                    audit_chain_head_seq: Some(audit_head_seq),
                     audit_chain_head_hash: Some(&audit_head_before_cert),
                     generated_at_utc: &cert_utc,
                     env_info: &env_info,
@@ -948,6 +981,8 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
             audit_log,
             manifest,
             pubkey,
+            tsr,
+            tsa_ca,
         } => {
             let manifest_text = fs::read_to_string(&manifest)?;
             let parsed_manifest: CaseManifest = serde_json::from_str(&manifest_text)?;
@@ -962,6 +997,13 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or_else(|| Path::new("."));
             let verified_disk_files = verify_exported_files_on_disk(base_dir, &parsed_manifest)?;
+
+            let tsr_summary = match tsr {
+                Some(ref tsr_path) => {
+                    Some(verify_rfc3161_tsr(tsr_path, &manifest, tsa_ca.as_deref())?)
+                }
+                None => None,
+            };
 
             let mut out = String::from("=== Forensic Audit Chain Verification PASSED ===\n");
             out.push_str(&format!(
@@ -984,6 +1026,19 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
                 out.push_str(
                     "Signature Trust Mode: UNSIGNED (manifest contains no Ed25519 signature)\n",
                 );
+            }
+            if let Some(tsr_info) = tsr_summary {
+                out.push_str(&format!(
+                    "RFC 3161 Timestamp: VERIFIED (genTime={}, imprint_sha256={}, ca_chain_verified={})\n",
+                    tsr_info.gen_time_utc,
+                    tsr_info.message_imprint_sha256,
+                    tsr_info.ca_chain_verified
+                ));
+                if !tsr_info.ca_chain_verified {
+                    out.push_str(
+                        "WARNING: --tsa-ca was not supplied; RFC 3161 message imprint matched, pass --tsa-ca <ca.pem> to also verify X.509 TSA certificate chain.\n",
+                    );
+                }
             }
             out.push_str(&format!("Last Event Hash: {}\n", report.last_event_hash));
             out.push_str(&footer);

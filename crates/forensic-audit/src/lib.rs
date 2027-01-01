@@ -7,6 +7,7 @@ pub mod binary_hash;
 pub mod chain;
 pub mod error;
 pub mod manifest;
+pub mod rfc3161;
 pub mod signing;
 pub mod verify;
 
@@ -19,6 +20,10 @@ pub use error::{AuditError, AuditResult};
 pub use manifest::{
     normalize_json_str, to_canonical_json, CaseInfo, CaseManifest, ManifestSignature,
     ToolEnvironment, LEGAL_DISCLAIMER,
+};
+pub use rfc3161::{
+    build_rfc3161_sha256_query_der, verify_rfc3161_tsr, write_rfc3161_query_for_file,
+    Rfc3161VerificationSummary,
 };
 pub use signing::{
     canonical_manifest_signing_bytes, sign_manifest, verify_manifest_signature, Ed25519KeyPair,

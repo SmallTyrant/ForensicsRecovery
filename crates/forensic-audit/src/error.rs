@@ -73,4 +73,7 @@ pub enum AuditError {
 
     #[error("Ed25519 signature verification failed: {reason}")]
     SignatureVerificationFailed { reason: String },
+
+    #[error("RFC 3161 trusted timestamp verification failed: {reason}")]
+    Rfc3161VerificationFailed { reason: String },
 }

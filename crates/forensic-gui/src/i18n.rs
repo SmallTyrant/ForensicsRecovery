@@ -33,6 +33,9 @@ pub struct GuiSettings {
     pub default_case_id: String,
     pub default_operator: String,
     pub default_verify_after_write: bool,
+    /// Optional path to a persistent examiner Ed25519 64-char hex secret key file.
+    #[serde(default)]
+    pub signing_key_file: String,
 }
 
 impl Default for GuiSettings {
@@ -42,6 +45,7 @@ impl Default for GuiSettings {
             default_case_id: String::from("CASE-2026-001"),
             default_operator: String::from("examiner"),
             default_verify_after_write: true,
+            signing_key_file: String::new(),
         }
     }
 }

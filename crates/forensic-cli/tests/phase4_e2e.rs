@@ -580,7 +580,16 @@ fn legal_admissibility_patches_persistent_key_exports_deletion_source_hash_cert_
     assert!(acq_notes.contains("hardware_write_blocker_declared=true"));
     assert!(acq_notes.contains("os_write_protection_probe=non_physical_or_unavailable"));
 
-    // Verify real-time audit log timestamps exist and acquire verifies with persistent public key
+    // Verify real-time audit log timestamps exist, acquisition HTML certificate is sealed, and acquire verifies with persistent public key
+    let acq_cert_path = tmp.path().join("acq").join("sealed.dd.certificate.html");
+    assert!(
+        acq_cert_path.is_file(),
+        "acquire must generate a sealed Court HTML Certificate"
+    );
+    let acq_cert_html = fs::read_to_string(&acq_cert_path)?;
+    assert!(acq_cert_html.contains(&expected_pub));
+    assert!(acq_cert_html.contains("Event seq=#"));
+
     let acq_audit_path = tmp.path().join("acq").join("sealed.dd.audit.jsonl");
     let verify_acq = run_from_os_args([
         "forensic-cli",
@@ -593,6 +602,20 @@ fn legal_admissibility_patches_persistent_key_exports_deletion_source_hash_cert_
         &expected_pub,
     ])?;
     assert!(verify_acq.contains("PASSED"));
+
+    // 3b. Generate RFC 3161 .tsq query for acquire manifest via `tsa-query`
+    let tsq_path = tmp.path().join("acq").join("sealed.tsq");
+    let tsq_out = run_from_os_args([
+        "forensic-cli",
+        "tsa-query",
+        "--manifest",
+        &acq_manifest_path.display().to_string(),
+        "--output",
+        &tsq_path.display().to_string(),
+    ])?;
+    assert!(tsq_out.contains("RFC 3161 Timestamp Query (.tsq) Generated"));
+    assert!(tsq_path.is_file());
+    assert_eq!(fs::read(&tsq_path)?.len(), 59);
 
     // 4. Recover with persistent examiner key + exports CSV/SQLite + inspect Court HTML Certificate
     let rec_dir = tmp.path().join("recovered_court");
@@ -629,6 +652,10 @@ fn legal_admissibility_patches_persistent_key_exports_deletion_source_hash_cert_
     assert!(
         cert_html.contains("Persistent Examiner Key"),
         "evidence_certificate.html must state persistent examiner key provenance"
+    );
+    assert!(
+        cert_html.contains("Event seq=#"),
+        "evidence_certificate.html must clearly label the audit chain event sequence number"
     );
 
     // 4a. Copy entire recovered folder to a completely different directory & delete original -> portability PASS!

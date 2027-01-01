@@ -107,6 +107,7 @@ mod tests {
                 write_blocker_used: true,
                 case_id: String::from("CASE-GUI-01"),
                 operator: String::from("user_kim"),
+                signing_key_file: None,
             },
             UiLanguage::Korean,
         );
@@ -135,6 +136,7 @@ mod tests {
                 export_reports: true,
                 case_id: String::from("CASE-GUI-01"),
                 operator: String::from("user_kim"),
+                signing_key_file: None,
             },
             UiLanguage::English,
         );
@@ -148,6 +150,8 @@ mod tests {
                 audit_log: rec_dir.join("recover.audit.jsonl"),
                 manifest: rec_dir.join("recover.manifest.json"),
                 pubkey: None,
+                tsr: None,
+                tsa_ca: None,
             },
             UiLanguage::Japanese,
         );
@@ -170,6 +174,7 @@ mod tests {
                 default_case_id: String::from("CASE-I18N-99"),
                 default_operator: String::from("analyst_sato"),
                 default_verify_after_write: false,
+                signing_key_file: String::from("examiner.key"),
             };
             settings.save_to_path(&cfg_file)?;
             let loaded = GuiSettings::load_from_path(&cfg_file).ok_or("failed to load settings")?;
@@ -575,6 +580,7 @@ mod tests {
                     write_blocker_used: true,
                     case_id: String::from("NIST-CFTT-GUI-E01"),
                     operator: String::from("gui_bench"),
+                    signing_key_file: None,
                 },
                 UiLanguage::Korean,
             )
@@ -612,6 +618,8 @@ mod tests {
                 audit_log: acq_dir.join("cfreds_gui_acquired.dd.audit.jsonl"),
                 manifest: acq_dir.join("cfreds_gui_acquired.dd.manifest.json"),
                 pubkey: Some(acq_pub.trim().to_string()),
+                tsr: None,
+                tsa_ca: None,
             },
             UiLanguage::Korean,
         );
@@ -734,6 +742,7 @@ mod tests {
                         export_reports: true,
                         case_id: format!("NIST-GUI-FOR-{img_name}"),
                         operator: String::from("gui_bench"),
+                        signing_key_file: None,
                     },
                     UiLanguage::Korean,
                 )
@@ -757,6 +766,8 @@ mod tests {
                     audit_log: for_out.join("recover.audit.jsonl"),
                     manifest: for_out.join("recover.manifest.json"),
                     pubkey: Some(pub_hex.trim().to_string()),
+                    tsr: None,
+                    tsa_ca: None,
                 },
                 UiLanguage::Korean,
             );
@@ -870,6 +881,7 @@ mod tests {
                         export_reports: true,
                         case_id: format!("NIST-GUI-CARVE-{gt_sub}"),
                         operator: String::from("gui_bench"),
+                        signing_key_file: None,
                     },
                     UiLanguage::Korean,
                 )
@@ -919,6 +931,8 @@ mod tests {
                     audit_log: carve_out.join("recover.audit.jsonl"),
                     manifest: carve_out.join("recover.manifest.json"),
                     pubkey: Some(pub_hex.trim().to_string()),
+                    tsr: None,
+                    tsa_ca: None,
                 },
                 UiLanguage::Korean,
             );

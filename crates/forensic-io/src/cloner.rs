@@ -7,13 +7,14 @@ use std::path::{Path, PathBuf};
 
 use forensic_audit::{
     compute_file_sha256, current_binary_sha256, sign_manifest, AuditLogger, AuditSessionConfig,
-    CaseManifest, Ed25519KeyPair, ACTION_SESSION_END,
+    CaseManifest, Ed25519KeyPair, ToolEnvironment, ACTION_SESSION_END,
 };
 use forensic_core::{BlockDevice, ByteRange, ReadStatus};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::buffer::{AlignedBuffer, DEFAULT_STREAM_BUFFER_SIZE};
+use crate::cert::{export_imaging_certificate_html, ImagingCertificateMeta};
 use crate::error::{IoError, IoResult};
 use crate::hashing::{MultiHashDigests, MultiHasher};
 use crate::mapfile::{Mapfile, SectorState};
@@ -691,6 +692,69 @@ pub fn clone_disk_to_disk(
     );
 
     let end_ts = forensic_audit::current_utc_iso8601();
+    let (signing_kp, key_mode_tag, key_mode_label) = match config.signing_key.take() {
+        Some(kp) => (
+            kp,
+            "key_mode=persistent_examiner_key",
+            "Persistent Examiner Key (사전 등록 감정인 개인키)",
+        ),
+        None => (
+            Ed25519KeyPair::generate()?,
+            "key_mode=ephemeral_session_key",
+            "Ephemeral Session Key (세션 일회용 키 — 현장 공증/봉인 필요)",
+        ),
+    };
+    let pubkey_hex = signing_kp.public_key_hex();
+
+    // Generate & seal A4 printable Court Clone Certificate (`clone_certificate.html`)
+    let cert_path = config.metadata_output_dir.join("clone_certificate.html");
+    let bin_sha = current_binary_sha256()?;
+    let env_info = ToolEnvironment::capture("forensic-io", bin_sha);
+    let src_desc = config
+        .source_path_hint
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| String::from(source.device_id()));
+    let dst_desc = format!(
+        "{} (Fingerprint Token: {})",
+        target_identity.device_id, actual_token
+    );
+    let wp_note = config
+        .notes
+        .as_deref()
+        .unwrap_or("readback_verified=true (0..original_size)");
+    export_imaging_certificate_html(
+        &cert_path,
+        &ImagingCertificateMeta {
+            mode_title_ko: "디지털 증거 디스크 1:1 복제 및 Read-Back 무결성 확인서",
+            mode_title_en: "Digital Forensics Disk-to-Disk Clone & Read-Back Integrity Certificate",
+            case_id: &config.case_id,
+            evidence_id: &config.evidence_id,
+            operator: &config.operator,
+            started_at_utc: &config.timestamp_utc,
+            finished_at_utc: &end_ts,
+            source_description: &src_desc,
+            target_description: &dst_desc,
+            total_bytes: original_size,
+            segment_count: 1,
+            hash_method_label: "mandatory_readback_verification_0_to_original_size",
+            digests: &readback_digests,
+            pass1_bad_bytes,
+            pass2_patched_bytes,
+            final_bad_bytes,
+            write_protection_note: wp_note,
+            manifest_pubkey_hex: &pubkey_hex,
+            key_mode_label,
+            audit_head_seq: audit.last_seq(),
+            audit_head_hash: audit.last_event_hash(),
+            env_info: &env_info,
+        },
+    )?;
+    exported_artifact_hashes.insert(
+        String::from("clone_certificate.html"),
+        compute_file_sha256(&cert_path)?,
+    );
+
     audit.append_event(
         &end_ts,
         ACTION_SESSION_END,
@@ -710,24 +774,13 @@ pub fn clone_disk_to_disk(
         },
     )?;
 
-    let key_mode_tag = if config.signing_key.is_some() {
-        "key_mode=persistent_examiner_key"
-    } else {
-        "key_mode=ephemeral_session_key"
-    };
     let merged_notes = match config.notes.take() {
         Some(n) if !n.trim().is_empty() => Some(format!("{n}; {key_mode_tag}")),
         _ => Some(String::from(key_mode_tag)),
     };
 
     let mut manifest = audit.build_manifest(end_ts, merged_notes, exported_artifact_hashes)?;
-    let sig = match &config.signing_key {
-        Some(keypair) => sign_manifest(&mut manifest, keypair)?,
-        None => {
-            let ephemeral_kp = Ed25519KeyPair::generate()?;
-            sign_manifest(&mut manifest, &ephemeral_kp)?
-        }
-    };
+    let sig = sign_manifest(&mut manifest, &signing_kp)?;
     fs::write(&manifest_path, serde_json::to_string_pretty(&manifest)?)?;
     let pubkey_sidecar_path = config
         .metadata_output_dir

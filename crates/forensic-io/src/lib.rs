@@ -6,6 +6,7 @@
 //! and cross-platform OS Raw Disk I/O (`Windows`, `Linux`, `macOS`).
 
 pub mod buffer;
+pub mod cert;
 pub mod cloner;
 pub mod error;
 pub mod ewf;
@@ -21,6 +22,7 @@ pub use buffer::{
     AlignedBuffer, DEFAULT_STREAM_BUFFER_SIZE, MAX_STREAM_BUFFER_SIZE, MIN_STREAM_BUFFER_SIZE,
     PAGE_ALIGNMENT,
 };
+pub use cert::{export_imaging_certificate_html, ImagingCertificateMeta};
 pub use cloner::{
     clone_disk_to_disk, compute_target_fingerprint_token, CloneConfig, CloneReport,
     CloneTargetDevice, FileCloneTarget, TailHandlingPolicy, TailStatus, TargetDeviceIdentity,

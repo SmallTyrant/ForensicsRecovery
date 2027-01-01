@@ -1284,6 +1284,7 @@ pub fn recover_selected_items_with_options(
                 source_sha256: source_sha256.as_deref(),
                 manifest_pubkey_hex: None,
                 key_mode_label: None,
+                audit_chain_head_seq: None,
                 audit_chain_head_hash: None,
                 generated_at_utc: &cert_utc,
                 env_info: &env_info,

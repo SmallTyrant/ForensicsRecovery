@@ -249,6 +249,8 @@ pub struct CourtCertificateMeta<'a> {
     pub manifest_pubkey_hex: Option<&'a str>,
     /// Human-readable signing key provenance (`Persistent Examiner Key` vs `Ephemeral Session Key`).
     pub key_mode_label: Option<&'a str>,
+    /// Event sequence number of `audit_chain_head_hash` (preceding `EXPORT_CERTIFICATE_SEALED` and `SESSION_END`).
+    pub audit_chain_head_seq: Option<u64>,
     /// SHA-256 head hash of the append-only audit log chain prior to certificate sealing.
     pub audit_chain_head_hash: Option<&'a str>,
     pub generated_at_utc: &'a str,
@@ -331,6 +333,20 @@ pub fn export_court_certificate_html(
          <div class=\"subtitle\">Digital Forensics Recovery &amp; SHA-256 Hash Integrity Certificate</div>"
     )?;
 
+    let audit_seq_label = match meta.audit_chain_head_seq {
+        Some(seq) => format!("감사 체인 직전 해시<br>(Event seq=#{seq})"),
+        None => String::from("감사 체인 직전 해시"),
+    };
+    let audit_seq_note = match meta.audit_chain_head_seq {
+        Some(seq) => format!(
+            "<div style=\"font-size:11px;color:#475569;margin-top:3px;\">※ 본 확인서 자체의 SHA-256이 후속 이벤트(EXPORT_CERTIFICATE_SEALED: seq=#{}, SESSION_END: seq=#{})로 봉인되므로, 최종 verify-audit의 Last Event Hash(seq=#{})와 순번이 구별됩니다.</div>",
+            seq.saturating_add(1),
+            seq.saturating_add(2),
+            seq.saturating_add(2)
+        ),
+        None => String::new(),
+    };
+
     writeln!(
         w,
         "<h2>1. 사건 및 분석 도구 증명 정보 (Case &amp; Tool Provenance)</h2>\n\
@@ -343,7 +359,7 @@ pub fn export_court_certificate_html(
          <tr><th>원본 이미지 SHA-256</th><td colspan=\"3\" class=\"mono\">{}</td></tr>\n\
          <tr><th>매니페스트 Ed25519 공개키</th><td class=\"mono\">{}</td>\
              <th>서명 키 유형</th><td>{}</td></tr>\n\
-         <tr><th>감사 체인 직전 해시</th><td colspan=\"3\" class=\"mono\">{}</td></tr>\n\
+         <tr><th>{audit_seq_label}</th><td colspan=\"3\" class=\"mono\">{}{audit_seq_note}</td></tr>\n\
          <tr><th>분석 도구 및 버전</th><td>{} v{}+{}</td>\
              <th>분석 호스트 OS</th><td>{} ({}, {})</td></tr>\n\
          <tr><th>실행 도구 자체 SHA-256</th><td colspan=\"3\" class=\"mono\">{}</td></tr>\n\

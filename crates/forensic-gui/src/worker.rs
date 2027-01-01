@@ -33,6 +33,7 @@ pub enum GuiJobRequest {
         write_blocker_used: bool,
         case_id: String,
         operator: String,
+        signing_key_file: Option<PathBuf>,
     },
     Scan {
         input: PathBuf,
@@ -47,6 +48,7 @@ pub enum GuiJobRequest {
         export_reports: bool,
         case_id: String,
         operator: String,
+        signing_key_file: Option<PathBuf>,
     },
     Clone {
         source: PathBuf,
@@ -55,11 +57,14 @@ pub enum GuiJobRequest {
         wipe_tail: bool,
         case_id: String,
         operator: String,
+        signing_key_file: Option<PathBuf>,
     },
     VerifyAudit {
         audit_log: PathBuf,
         manifest: PathBuf,
         pubkey: Option<String>,
+        tsr: Option<PathBuf>,
+        tsa_ca: Option<PathBuf>,
     },
 }
 
@@ -155,6 +160,7 @@ pub fn execute_gui_job(request: GuiJobRequest, lang: UiLanguage) -> GuiJobOutcom
             write_blocker_used,
             case_id,
             operator,
+            signing_key_file,
         } => {
             let title = match lang {
                 UiLanguage::Korean => "안전 디스크 이미징",
@@ -174,7 +180,7 @@ pub fn execute_gui_job(request: GuiJobRequest, lang: UiLanguage) -> GuiJobOutcom
                 case_id,
                 evidence_id: String::from("EVID-001"),
                 write_blocker_used,
-                signing_key_file: None,
+                signing_key_file,
             };
             match execute_cli(
                 Cli { command: cmd },
@@ -291,6 +297,7 @@ pub fn execute_gui_job(request: GuiJobRequest, lang: UiLanguage) -> GuiJobOutcom
             export_reports,
             case_id,
             operator,
+            signing_key_file,
         } => {
             let title = match lang {
                 UiLanguage::Korean => "파일 복구 & 카빙",
@@ -326,7 +333,7 @@ pub fn execute_gui_job(request: GuiJobRequest, lang: UiLanguage) -> GuiJobOutcom
                 operator,
                 case_id,
                 evidence_id: String::from("EVID-001"),
-                signing_key_file: None,
+                signing_key_file,
             };
 
             match execute_cli(
@@ -390,6 +397,7 @@ pub fn execute_gui_job(request: GuiJobRequest, lang: UiLanguage) -> GuiJobOutcom
             wipe_tail,
             case_id,
             operator,
+            signing_key_file,
         } => {
             let title = match lang {
                 UiLanguage::Korean => "디스크 직접 복제",
@@ -406,7 +414,7 @@ pub fn execute_gui_job(request: GuiJobRequest, lang: UiLanguage) -> GuiJobOutcom
                 evidence_id: String::from("EVID-CLONE-001"),
                 metadata_dir: meta_dir.clone(),
                 wipe_tail,
-                signing_key_file: None,
+                signing_key_file,
             };
             match execute_cli(
                 Cli { command: cmd },
@@ -459,6 +467,8 @@ pub fn execute_gui_job(request: GuiJobRequest, lang: UiLanguage) -> GuiJobOutcom
             audit_log,
             manifest,
             pubkey,
+            tsr,
+            tsa_ca,
         } => {
             let title = match lang {
                 UiLanguage::Korean => "감사 로그 무결성 검증",
@@ -473,6 +483,8 @@ pub fn execute_gui_job(request: GuiJobRequest, lang: UiLanguage) -> GuiJobOutcom
                 audit_log,
                 manifest,
                 pubkey: clean_pk,
+                tsr,
+                tsa_ca,
             };
             match execute_cli(
                 Cli { command: cmd },

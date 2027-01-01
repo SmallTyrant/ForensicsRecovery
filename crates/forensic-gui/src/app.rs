@@ -140,6 +140,8 @@ pub struct ForensicGuiApp {
     verify_audit_jsonl: String,
     verify_manifest_json: String,
     verify_pubkey_hex: String,
+    verify_tsr_file: String,
+    verify_tsa_ca_file: String,
 
     // Cached physical devices & running background worker
     cached_devices: Vec<GuiDeviceRow>,
@@ -219,6 +221,8 @@ impl ForensicGuiApp {
             verify_audit_jsonl: String::new(),
             verify_manifest_json: String::new(),
             verify_pubkey_hex: String::new(),
+            verify_tsr_file: String::new(),
+            verify_tsa_ca_file: String::new(),
 
             cached_devices: Vec::new(),
             running_job_label: None,
@@ -233,6 +237,15 @@ impl ForensicGuiApp {
 
     const fn lang(&self) -> UiLanguage {
         self.settings.language
+    }
+
+    fn configured_signing_key(&self) -> Option<PathBuf> {
+        let trimmed = self.settings.signing_key_file.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(trimmed))
+        }
     }
 
     fn set_language(&mut self, ctx: &egui::Context, next_lang: UiLanguage) {
@@ -1293,6 +1306,12 @@ impl ForensicGuiApp {
             .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
             .show(ui, |ui| {
                 ui.label(RichText::new(t.quick_title).size(18.0).strong());
+                let std_warn = match self.lang() {
+                    UiLanguage::Korean => "⚠ 개인용 간편 복구 모드입니다. 법정 제출용 정식 증거 수집은 [디스크 이미징 → 포렌식 복구 모드]를 사용하세요.",
+                    UiLanguage::English => "⚠ Personal quick recovery mode. For court-admissible evidence collection, use [Disk Imaging -> Forensic Recovery Mode].",
+                    UiLanguage::Japanese => "⚠ 個人向け簡易復元モードです。法廷提出用の正式な証拠保全には［イメージ作成 → フォレンジック復元モード］を使用してください。",
+                };
+                ui.label(RichText::new(std_warn).size(11.8).color(BADGE_AMBER_FG));
                 ui.label(RichText::new(t.quick_desc).size(13.0).color(TEXT_MUTED));
                 ui.add_space(8.0);
 
@@ -2150,6 +2169,7 @@ impl ForensicGuiApp {
                             export_reports: self.recover_export_reports,
                             case_id: self.case_id.clone(),
                             operator: self.operator.clone(),
+                            signing_key_file: self.configured_signing_key(),
                         },
                     );
                 }
@@ -2251,6 +2271,7 @@ impl ForensicGuiApp {
                             write_blocker_used: self.acquire_write_blocker,
                             case_id: self.case_id.clone(),
                             operator: self.operator.clone(),
+                            signing_key_file: self.configured_signing_key(),
                         },
                     );
                 }
@@ -2378,6 +2399,7 @@ impl ForensicGuiApp {
                             wipe_tail: self.clone_wipe_tail,
                             case_id: self.case_id.clone(),
                             operator: self.operator.clone(),
+                            signing_key_file: self.configured_signing_key(),
                         },
                     );
                 }
@@ -2517,7 +2539,80 @@ impl ForensicGuiApp {
                     );
                 });
 
-                ui.add_space(8.0);
+                let (tsr_lbl, tsr_hint, tsr_btn, ca_lbl, ca_hint, ca_btn) = match self.lang() {
+                    UiLanguage::Korean => (
+                        "RFC 3161 .tsr (선택):",
+                        "공인 타임스탬프 토큰(.tsr) — 입력 시 매니페스트 시점 교차 검증",
+                        "TSR 선택",
+                        "TSA CA .pem (선택):",
+                        "TSA 루트/중간 CA 인증서(.pem/.crt) — X.509 체인 검증",
+                        "CA 선택",
+                    ),
+                    UiLanguage::English => (
+                        "RFC 3161 .tsr (opt):",
+                        "Optional RFC 3161 timestamp response token (.tsr)",
+                        "Browse TSR",
+                        "TSA CA .pem (opt):",
+                        "Optional TSA CA PEM/CRT bundle for X.509 verification",
+                        "Browse CA",
+                    ),
+                    UiLanguage::Japanese => (
+                        "RFC 3161 .tsr (任意):",
+                        "RFC 3161 タイムスタンプトークン(.tsr)",
+                        "TSR 選択",
+                        "TSA CA .pem (任意):",
+                        "X.509 チェーン検証用 TSA CA 証明書(.pem/.crt)",
+                        "CA 選択",
+                    ),
+                };
+
+                Self::render_form_row(ui, |ui| {
+                    Self::render_form_label(ui, tsr_lbl, false);
+                    Self::render_form_text_input(
+                        ui,
+                        &mut self.verify_tsr_file,
+                        tsr_hint,
+                        FORM_INPUT_WIDTH,
+                    );
+                    let btn =
+                        egui::Button::new(RichText::new(tsr_btn).size(13.0).color(TEXT_PRIMARY))
+                            .wrap_mode(egui::TextWrapMode::Extend)
+                            .min_size(egui::vec2(104.0, FORM_ROW_HEIGHT))
+                            .corner_radius(CornerRadius::same(7));
+                    if ui.add(btn).clicked() {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("RFC 3161 TSR", &["tsr"])
+                            .pick_file()
+                        {
+                            self.verify_tsr_file = p.display().to_string();
+                        }
+                    }
+                });
+
+                Self::render_form_row(ui, |ui| {
+                    Self::render_form_label(ui, ca_lbl, false);
+                    Self::render_form_text_input(
+                        ui,
+                        &mut self.verify_tsa_ca_file,
+                        ca_hint,
+                        FORM_INPUT_WIDTH,
+                    );
+                    let btn =
+                        egui::Button::new(RichText::new(ca_btn).size(13.0).color(TEXT_PRIMARY))
+                            .wrap_mode(egui::TextWrapMode::Extend)
+                            .min_size(egui::vec2(104.0, FORM_ROW_HEIGHT))
+                            .corner_radius(CornerRadius::same(7));
+                    if ui.add(btn).clicked() {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("CA Certificate", &["pem", "crt", "cer"])
+                            .pick_file()
+                        {
+                            self.verify_tsa_ca_file = p.display().to_string();
+                        }
+                    }
+                });
+
+                ui.add_space(6.0);
                 let ready = !self.verify_audit_jsonl.trim().is_empty()
                     && !self.verify_manifest_json.trim().is_empty();
                 if self.primary_action_with_help(
@@ -2526,6 +2621,16 @@ impl ForensicGuiApp {
                     ready,
                     HelpId::RunVerifyAudit,
                 ) {
+                    let tsr_opt = if self.verify_tsr_file.trim().is_empty() {
+                        None
+                    } else {
+                        Some(PathBuf::from(self.verify_tsr_file.trim()))
+                    };
+                    let ca_opt = if self.verify_tsa_ca_file.trim().is_empty() {
+                        None
+                    } else {
+                        Some(PathBuf::from(self.verify_tsa_ca_file.trim()))
+                    };
                     self.spawn_job(
                         ctx,
                         t.progress_verify,
@@ -2533,6 +2638,8 @@ impl ForensicGuiApp {
                             audit_log: PathBuf::from(self.verify_audit_jsonl.trim()),
                             manifest: PathBuf::from(self.verify_manifest_json.trim()),
                             pubkey: Some(self.verify_pubkey_hex.clone()),
+                            tsr: tsr_opt,
+                            tsa_ca: ca_opt,
                         },
                     );
                 }
@@ -2633,6 +2740,82 @@ impl ForensicGuiApp {
                         "",
                         260.0,
                     );
+                });
+
+                let (key_lbl, key_hint, btn_pick_key, btn_gen_key) = match self.lang() {
+                    UiLanguage::Korean => (
+                        "고정 Ed25519 서명 키:",
+                        "비워두면 일회용 세션 키 사용 (법정용은 사전 등록 개인키 .key 지정 권장)",
+                        "키 파일 선택",
+                        "새 키쌍 생성",
+                    ),
+                    UiLanguage::English => (
+                        "Persistent Ed25519 Key:",
+                        "Optional 64-hex secret key file (blank = ephemeral session key)",
+                        "Browse Key",
+                        "Generate Keypair",
+                    ),
+                    UiLanguage::Japanese => (
+                        "固定 Ed25519 署名鍵:",
+                        "空欄時は使い捨てセッション鍵（法廷提出用は事前登録秘密鍵 .key を推奨）",
+                        "鍵ファイル選択",
+                        "新規鍵ペア生成",
+                    ),
+                };
+
+                Self::render_form_row(ui, |ui| {
+                    Self::render_form_label(ui, key_lbl, false);
+                    Self::render_form_text_input(
+                        ui,
+                        &mut self.settings.signing_key_file,
+                        key_hint,
+                        FORM_INPUT_WIDTH,
+                    );
+                    let pick_btn = egui::Button::new(
+                        RichText::new(btn_pick_key).size(13.0).color(TEXT_PRIMARY),
+                    )
+                    .wrap_mode(egui::TextWrapMode::Extend)
+                    .min_size(egui::vec2(106.0, FORM_ROW_HEIGHT))
+                    .corner_radius(CornerRadius::same(7));
+                    if ui.add(pick_btn).clicked() {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("Ed25519 Secret Key", &["key", "hex", "txt"])
+                            .pick_file()
+                        {
+                            self.settings.signing_key_file = p.display().to_string();
+                        }
+                    }
+                    let gen_btn = egui::Button::new(
+                        RichText::new(btn_gen_key)
+                            .size(13.0)
+                            .strong()
+                            .color(ACCENT_BLUE_HOVER),
+                    )
+                    .wrap_mode(egui::TextWrapMode::Extend)
+                    .min_size(egui::vec2(114.0, FORM_ROW_HEIGHT))
+                    .fill(ACCENT_BLUE_LIGHT)
+                    .stroke(Stroke::new(1.0_f32, ACCENT_BLUE))
+                    .corner_radius(CornerRadius::same(7));
+                    if ui.add(gen_btn).clicked() {
+                        if let Some(out_path) = rfd::FileDialog::new()
+                            .set_file_name("examiner_ed25519.key")
+                            .save_file()
+                        {
+                            if let Ok(kp) = forensic_audit::Ed25519KeyPair::generate() {
+                                let _ =
+                                    std::fs::write(&out_path, format!("{}\n", kp.secret_key_hex()));
+                                let mut pub_os = out_path.as_os_str().to_os_string();
+                                pub_os.push(".pub");
+                                let _ = std::fs::write(
+                                    PathBuf::from(pub_os),
+                                    format!("{}\n", kp.public_key_hex()),
+                                );
+                                self.settings.signing_key_file = out_path.display().to_string();
+                                self.settings_saved_banner = true;
+                                let _ = self.settings.save_default();
+                            }
+                        }
+                    }
                 });
 
                 ui.add_space(6.0);
