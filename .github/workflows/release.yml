@@ -45,7 +45,9 @@ jobs:
             libxkbcommon-dev \
             libssl-dev \
             libfontconfig1-dev \
-            libatk1.0-dev
+            libatk1.0-dev \
+            libx11-dev \
+            libwayland-dev
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -96,7 +98,9 @@ jobs:
             libxkbcommon-dev \
             libssl-dev \
             libfontconfig1-dev \
-            libatk1.0-dev
+            libatk1.0-dev \
+            libx11-dev \
+            libwayland-dev
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
