@@ -1176,9 +1176,11 @@ dependencies = [
  "forensic-fs",
  "forensic-io",
  "forensic-partition",
+ "hex",
  "rfd",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 

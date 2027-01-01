@@ -1,10 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use forensic_audit::compute_file_sha256;
 use forensic_core::{
     sanitize_output_filename, ArtifactRecord, BlockDevice, ForensicError, ReadStatus,
     RecoveryStatus, ScannedEntry, StructuralCheckState,
@@ -16,6 +17,7 @@ use forensic_io::{
     FileBlockDevice, RawDiskDevice,
 };
 use forensic_partition::{analyze_disk_partitions, HuntMode};
+use sha2::{Digest, Sha256};
 
 const MAX_RECYCLE_BIN_I_META_BYTES: u64 = 64 * 1024;
 const LARGE_SCAN_NOTICE_THRESHOLD: usize = 1_900_000;
@@ -107,7 +109,7 @@ pub enum QuickItemBacking {
     },
 }
 
-/// A recently deleted file row displayed with a checkbox in Quick Recovery mode.
+/// A file row displayed with a checkbox in Standard / Full-Image Selective Recovery mode.
 #[derive(Debug, Clone)]
 pub struct QuickDeletedItem {
     pub selected: bool,
@@ -115,27 +117,50 @@ pub struct QuickDeletedItem {
     pub file_name: String,
     pub original_path: String,
     pub size_bytes: u64,
+    pub is_deleted: bool,
     pub deleted_or_modified_time: String,
     pub source_label: String,
     pub backing: QuickItemBacking,
 }
 
-/// Result returned from scanning a selected disk/drive/image for recently deleted files.
+/// Post-recovery hash & integrity verification state for color-coded UI display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuickVerifyStatus {
+    /// Green: recovered completely and Read-back SHA-256 matches source stream SHA-256.
+    HashMatched,
+    /// Amber/Yellow: recovered with hash mismatch or partial bad-sector/truncation degradation.
+    HashMismatchOrDegraded { reason: String },
+    /// Red: recovery failed or target file is completely empty/TRIM-zeroed.
+    Failed { reason: String },
+}
+
+/// Per-item post-recovery verification outcome keyed by `QuickDeletedItem::item_key`.
+#[derive(Debug, Clone)]
+pub struct QuickItemRecoveryResult {
+    pub status: QuickVerifyStatus,
+    pub source_sha256: Option<String>,
+    pub recovered_sha256: Option<String>,
+    pub recovered_bytes: u64,
+}
+
+/// Result returned from scanning a selected disk/drive/image for files.
 #[derive(Debug, Clone)]
 pub struct QuickScanResult {
     pub items: Vec<QuickDeletedItem>,
     pub note: Option<String>,
 }
 
-/// Result returned after recovering the user's checked files.
+/// Result returned after recovering and Read-back SHA-256 verifying the user's checked files.
 #[derive(Debug, Clone)]
 pub struct QuickRecoverSummary {
-    pub recovered_count: usize,
+    pub matched_count: usize,
+    pub mismatch_or_degraded_count: usize,
     pub failed_count: usize,
     pub total_recovered_bytes: u64,
     pub output_dir: PathBuf,
     pub detail_log: String,
     pub artifacts: Vec<ArtifactRecord>,
+    pub item_results: BTreeMap<String, QuickItemRecoveryResult>,
 }
 
 /// Enumerates mounted drive letters (Windows) and accessible physical disks for Quick Recovery.
@@ -340,6 +365,7 @@ fn scan_windows_recycle_bin(
                 file_name,
                 original_path: orig_path,
                 size_bytes: actual_size,
+                is_deleted: true,
                 deleted_or_modified_time: deleted_time,
                 source_label: String::from("RecycleBin"),
                 backing: QuickItemBacking::RecycleBinFile {
@@ -352,9 +378,10 @@ fn scan_windows_recycle_bin(
     items
 }
 
-fn scan_raw_filesystem_deleted(
+fn scan_raw_filesystem_entries(
     source: &QuickSourceKind,
     dev: Arc<dyn BlockDevice>,
+    include_active_files: bool,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<(Vec<QuickDeletedItem>, bool), String> {
     let mut regions: Vec<(u64, u64)> = Vec::new();
@@ -388,7 +415,7 @@ fn scan_raw_filesystem_deleted(
             hit_large_cap = true;
         }
         for entry in entries {
-            if !entry.is_deleted {
+            if !include_active_files && !entry.is_deleted {
                 continue;
             }
             let ts = best_timestamp_for_entry(&entry);
@@ -399,6 +426,7 @@ fn scan_raw_filesystem_deleted(
                 file_name: entry.file_name.clone(),
                 original_path: entry.original_path.clone(),
                 size_bytes: entry.size_bytes,
+                is_deleted: entry.is_deleted,
                 deleted_or_modified_time: ts,
                 source_label: entry.discovery_method.clone(),
                 backing: QuickItemBacking::FilesystemEntry {
@@ -417,12 +445,13 @@ fn scan_raw_filesystem_deleted(
 /// Scans `source` read-only and returns recently deleted files sorted by most recent timestamp first.
 #[cfg(test)]
 pub fn scan_recently_deleted(source: &QuickSourceKind) -> Result<QuickScanResult, String> {
-    scan_recently_deleted_with_cancel(source, None)
+    scan_recently_deleted_with_cancel(source, false, None)
 }
 
-/// Scans `source` read-only with cooperative cancellation support.
+/// Scans `source` read-only with optional inclusion of active (non-deleted) files and cooperative cancellation.
 pub fn scan_recently_deleted_with_cancel(
     source: &QuickSourceKind,
+    include_active_files: bool,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<QuickScanResult, String> {
     let mut items = Vec::new();
@@ -443,7 +472,7 @@ pub fn scan_recently_deleted_with_cancel(
             match open_source_readonly(source) {
                 Ok(dev) => {
                     if let Ok((fs_items, hit_cap)) =
-                        scan_raw_filesystem_deleted(source, dev, cancel_flag)
+                        scan_raw_filesystem_entries(source, dev, include_active_files, cancel_flag)
                     {
                         items.extend(fs_items);
                         if hit_cap {
@@ -462,7 +491,8 @@ pub fn scan_recently_deleted_with_cancel(
         }
         QuickSourceKind::PhysicalDisk { .. } | QuickSourceKind::ImageFile { .. } => {
             let dev = open_source_readonly(source)?;
-            let (fs_items, hit_cap) = scan_raw_filesystem_deleted(source, dev, cancel_flag)?;
+            let (fs_items, hit_cap) =
+                scan_raw_filesystem_entries(source, dev, include_active_files, cancel_flag)?;
             items.extend(fs_items);
             if hit_cap {
                 notes.push(String::from(
@@ -580,10 +610,12 @@ pub fn recover_selected_items_with_cancel(
 
     fs::create_dir_all(output_dir).map_err(|e| format!("Failed to create output folder: {e}"))?;
 
-    let mut recovered_count = 0usize;
+    let mut matched_count = 0usize;
+    let mut mismatch_or_degraded_count = 0usize;
     let mut failed_count = 0usize;
     let mut total_recovered_bytes = 0u64;
     let mut artifacts = Vec::new();
+    let mut item_results: BTreeMap<String, QuickItemRecoveryResult> = BTreeMap::new();
     let mut log_lines = Vec::new();
     let mut cached_dev: Option<(String, Arc<dyn BlockDevice>)> = None;
 
@@ -602,20 +634,82 @@ pub fn recover_selected_items_with_cancel(
                     .map(|(_, rest)| rest)
                     .unwrap_or(&prefixed);
                 let dest = unique_destination_path(output_dir, clean_name);
-                match copy_readonly_file(data_file_path, &dest) {
-                    Ok(bytes) => {
-                        recovered_count += 1;
+                match copy_readonly_file_with_sha256(data_file_path, &dest) {
+                    Ok((bytes, src_sha)) => {
                         total_recovered_bytes = total_recovered_bytes.saturating_add(bytes);
-                        log_lines.push(format!(
-                            "[OK] {} -> {} ({} bytes)",
-                            item.file_name,
-                            dest.display(),
-                            bytes
-                        ));
+                        match compute_file_sha256(&dest) {
+                            Ok(rb_sha) if rb_sha == src_sha => {
+                                matched_count += 1;
+                                log_lines.push(format!(
+                                    "[HASH_OK] {} -> {} ({} bytes, SHA256={})",
+                                    item.file_name,
+                                    dest.display(),
+                                    bytes,
+                                    rb_sha
+                                ));
+                                item_results.insert(
+                                    item.item_key.clone(),
+                                    QuickItemRecoveryResult {
+                                        status: QuickVerifyStatus::HashMatched,
+                                        source_sha256: Some(src_sha),
+                                        recovered_sha256: Some(rb_sha),
+                                        recovered_bytes: bytes,
+                                    },
+                                );
+                            }
+                            Ok(rb_sha) => {
+                                mismatch_or_degraded_count += 1;
+                                let reason = format!(
+                                    "SHA-256 mismatch after write (source={src_sha}, saved={rb_sha})"
+                                );
+                                log_lines
+                                    .push(format!("[HASH_MISMATCH] {}: {reason}", item.file_name));
+                                item_results.insert(
+                                    item.item_key.clone(),
+                                    QuickItemRecoveryResult {
+                                        status: QuickVerifyStatus::HashMismatchOrDegraded {
+                                            reason,
+                                        },
+                                        source_sha256: Some(src_sha),
+                                        recovered_sha256: Some(rb_sha),
+                                        recovered_bytes: bytes,
+                                    },
+                                );
+                            }
+                            Err(err) => {
+                                mismatch_or_degraded_count += 1;
+                                let reason = format!("Read-back hash verification failed: {err}");
+                                log_lines.push(format!(
+                                    "[HASH_VERIFY_ERR] {}: {reason}",
+                                    item.file_name
+                                ));
+                                item_results.insert(
+                                    item.item_key.clone(),
+                                    QuickItemRecoveryResult {
+                                        status: QuickVerifyStatus::HashMismatchOrDegraded {
+                                            reason,
+                                        },
+                                        source_sha256: Some(src_sha),
+                                        recovered_sha256: None,
+                                        recovered_bytes: bytes,
+                                    },
+                                );
+                            }
+                        }
                     }
                     Err(err) => {
                         failed_count += 1;
-                        log_lines.push(format!("[FAIL] {}: {}", item.file_name, err));
+                        let reason = err.to_string();
+                        log_lines.push(format!("[FAIL] {}: {reason}", item.file_name));
+                        item_results.insert(
+                            item.item_key.clone(),
+                            QuickItemRecoveryResult {
+                                status: QuickVerifyStatus::Failed { reason },
+                                source_sha256: None,
+                                recovered_sha256: None,
+                                recovered_bytes: 0,
+                            },
+                        );
                     }
                 }
             }
@@ -636,6 +730,15 @@ pub fn recover_selected_items_with_cancel(
                         Err(err) => {
                             failed_count += 1;
                             log_lines.push(format!("[FAIL] {}: {}", item.file_name, err));
+                            item_results.insert(
+                                item.item_key.clone(),
+                                QuickItemRecoveryResult {
+                                    status: QuickVerifyStatus::Failed { reason: err },
+                                    source_sha256: None,
+                                    recovered_sha256: None,
+                                    recovered_bytes: 0,
+                                },
+                            );
                             continue;
                         }
                     },
@@ -646,20 +749,47 @@ pub fn recover_selected_items_with_cancel(
                     Ok(Some(a)) => a,
                     Ok(None) => {
                         failed_count += 1;
-                        log_lines.push(format!(
-                            "[FAIL] {}: filesystem adapter not detected",
-                            item.file_name
-                        ));
+                        let reason = String::from("filesystem adapter not detected");
+                        log_lines.push(format!("[FAIL] {}: {reason}", item.file_name));
+                        item_results.insert(
+                            item.item_key.clone(),
+                            QuickItemRecoveryResult {
+                                status: QuickVerifyStatus::Failed { reason },
+                                source_sha256: None,
+                                recovered_sha256: None,
+                                recovered_bytes: 0,
+                            },
+                        );
                         continue;
                     }
                     Err(ForensicError::Io(e)) => {
                         failed_count += 1;
-                        log_lines.push(format!("[FAIL] {}: {e}", item.file_name));
+                        let reason = e.to_string();
+                        log_lines.push(format!("[FAIL] {}: {reason}", item.file_name));
+                        item_results.insert(
+                            item.item_key.clone(),
+                            QuickItemRecoveryResult {
+                                status: QuickVerifyStatus::Failed { reason },
+                                source_sha256: None,
+                                recovered_sha256: None,
+                                recovered_bytes: 0,
+                            },
+                        );
                         continue;
                     }
                     Err(err) => {
                         failed_count += 1;
-                        log_lines.push(format!("[FAIL] {}: {err}", item.file_name));
+                        let reason = err.to_string();
+                        log_lines.push(format!("[FAIL] {}: {reason}", item.file_name));
+                        item_results.insert(
+                            item.item_key.clone(),
+                            QuickItemRecoveryResult {
+                                status: QuickVerifyStatus::Failed { reason },
+                                source_sha256: None,
+                                recovered_sha256: None,
+                                recovered_bytes: 0,
+                            },
+                        );
                         continue;
                     }
                 };
@@ -673,36 +803,213 @@ pub fn recover_selected_items_with_cancel(
                     StructuralCheckState::NotApplicable,
                 ) {
                     Ok(rec) => {
-                        if matches!(rec.status, RecoveryStatus::Failed { .. }) {
-                            failed_count += 1;
-                            log_lines.push(format!("[FAIL] {}: {:?}", item.file_name, rec.status));
-                        } else {
-                            recovered_count += 1;
-                            total_recovered_bytes =
-                                total_recovered_bytes.saturating_add(rec.recovered_bytes);
-                            log_lines.push(format!(
-                                "[OK] {} ({} bytes, {})",
-                                rec.file_name, rec.recovered_bytes, rec.coverage_percent
-                            ));
+                        // Move `<output_dir>/files/QREC-XXXXXX__name` into clean `<output_dir>/name`
+                        // so beginners immediately receive the clean original filename.
+                        let mut final_saved_path =
+                            rec.recovered_local_path.as_ref().map(PathBuf::from);
+                        if let Some(ref orig_saved) = final_saved_path {
+                            if orig_saved.exists() {
+                                let prefixed = sanitize_output_filename(&art_id, &item.file_name);
+                                let clean_name = prefixed
+                                    .split_once("__")
+                                    .map(|(_, rest)| rest)
+                                    .unwrap_or(&prefixed);
+                                let friendly_dest = unique_destination_path(output_dir, clean_name);
+                                if fs::rename(orig_saved, &friendly_dest).is_ok() {
+                                    final_saved_path = Some(friendly_dest);
+                                }
+                            }
+                        }
+
+                        // Re-read saved file from disk and compare Read-back SHA-256 against source stream SHA-256!
+                        let source_sha = rec.sha256_recovered.clone();
+                        let readback_sha = final_saved_path
+                            .as_ref()
+                            .filter(|p| p.exists())
+                            .and_then(|p| compute_file_sha256(p).ok());
+
+                        match &rec.status {
+                            RecoveryStatus::Failed { reason } => {
+                                failed_count += 1;
+                                log_lines.push(format!("[FAIL] {}: {reason}", item.file_name));
+                                item_results.insert(
+                                    item.item_key.clone(),
+                                    QuickItemRecoveryResult {
+                                        status: QuickVerifyStatus::Failed {
+                                            reason: reason.clone(),
+                                        },
+                                        source_sha256: source_sha,
+                                        recovered_sha256: readback_sha,
+                                        recovered_bytes: rec.recovered_bytes,
+                                    },
+                                );
+                            }
+                            RecoveryStatus::ZeroedOrTrimmed => {
+                                failed_count += 1;
+                                let reason = String::from(
+                                    "All bytes are 0x00 (SSD TRIM or wiped clusters — original content gone)",
+                                );
+                                log_lines.push(format!("[FAIL_TRIM] {}: {reason}", item.file_name));
+                                item_results.insert(
+                                    item.item_key.clone(),
+                                    QuickItemRecoveryResult {
+                                        status: QuickVerifyStatus::Failed { reason },
+                                        source_sha256: source_sha,
+                                        recovered_sha256: readback_sha,
+                                        recovered_bytes: rec.recovered_bytes,
+                                    },
+                                );
+                            }
+                            RecoveryStatus::PartialBadSector {
+                                readable_bytes,
+                                total_bytes,
+                                ..
+                            } => {
+                                mismatch_or_degraded_count += 1;
+                                total_recovered_bytes =
+                                    total_recovered_bytes.saturating_add(rec.recovered_bytes);
+                                let reason = format!(
+                                    "Partial bad sectors ({readable_bytes}/{total_bytes} bytes readable; hash differs from intact original)"
+                                );
+                                log_lines
+                                    .push(format!("[PARTIAL_BAD] {}: {reason}", item.file_name));
+                                item_results.insert(
+                                    item.item_key.clone(),
+                                    QuickItemRecoveryResult {
+                                        status: QuickVerifyStatus::HashMismatchOrDegraded {
+                                            reason,
+                                        },
+                                        source_sha256: source_sha,
+                                        recovered_sha256: readback_sha,
+                                        recovered_bytes: rec.recovered_bytes,
+                                    },
+                                );
+                            }
+                            RecoveryStatus::PartialTruncated {
+                                recovered_bytes,
+                                expected_bytes,
+                            } => {
+                                mismatch_or_degraded_count += 1;
+                                total_recovered_bytes =
+                                    total_recovered_bytes.saturating_add(rec.recovered_bytes);
+                                let reason = format!(
+                                    "Truncated ({recovered_bytes}/{expected_bytes} bytes; hash differs from intact original)"
+                                );
+                                log_lines.push(format!("[TRUNCATED] {}: {reason}", item.file_name));
+                                item_results.insert(
+                                    item.item_key.clone(),
+                                    QuickItemRecoveryResult {
+                                        status: QuickVerifyStatus::HashMismatchOrDegraded {
+                                            reason,
+                                        },
+                                        source_sha256: source_sha,
+                                        recovered_sha256: readback_sha,
+                                        recovered_bytes: rec.recovered_bytes,
+                                    },
+                                );
+                            }
+                            RecoveryStatus::RecoveredCarvedConflict { reason } => {
+                                mismatch_or_degraded_count += 1;
+                                total_recovered_bytes =
+                                    total_recovered_bytes.saturating_add(rec.recovered_bytes);
+                                log_lines.push(format!("[CONFLICT] {}: {reason}", item.file_name));
+                                item_results.insert(
+                                    item.item_key.clone(),
+                                    QuickItemRecoveryResult {
+                                        status: QuickVerifyStatus::HashMismatchOrDegraded {
+                                            reason: reason.clone(),
+                                        },
+                                        source_sha256: source_sha,
+                                        recovered_sha256: readback_sha,
+                                        recovered_bytes: rec.recovered_bytes,
+                                    },
+                                );
+                            }
+                            RecoveryStatus::VerifiedFull | RecoveryStatus::CompleteUnverified => {
+                                total_recovered_bytes =
+                                    total_recovered_bytes.saturating_add(rec.recovered_bytes);
+                                let hashes_match = match (&source_sha, &readback_sha) {
+                                    (Some(a), Some(b)) => a == b,
+                                    _ => false,
+                                };
+                                if hashes_match {
+                                    matched_count += 1;
+                                    log_lines.push(format!(
+                                        "[HASH_OK] {} ({} bytes, SHA256={})",
+                                        rec.file_name,
+                                        rec.recovered_bytes,
+                                        readback_sha.as_deref().unwrap_or("-")
+                                    ));
+                                    item_results.insert(
+                                        item.item_key.clone(),
+                                        QuickItemRecoveryResult {
+                                            status: QuickVerifyStatus::HashMatched,
+                                            source_sha256: source_sha,
+                                            recovered_sha256: readback_sha,
+                                            recovered_bytes: rec.recovered_bytes,
+                                        },
+                                    );
+                                } else {
+                                    mismatch_or_degraded_count += 1;
+                                    let reason = format!(
+                                        "Read-back SHA-256 mismatch (source={}, saved={})",
+                                        source_sha.as_deref().unwrap_or("none"),
+                                        readback_sha.as_deref().unwrap_or("none")
+                                    );
+                                    log_lines.push(format!(
+                                        "[HASH_MISMATCH] {}: {reason}",
+                                        rec.file_name
+                                    ));
+                                    item_results.insert(
+                                        item.item_key.clone(),
+                                        QuickItemRecoveryResult {
+                                            status: QuickVerifyStatus::HashMismatchOrDegraded {
+                                                reason,
+                                            },
+                                            source_sha256: source_sha,
+                                            recovered_sha256: readback_sha,
+                                            recovered_bytes: rec.recovered_bytes,
+                                        },
+                                    );
+                                }
+                            }
                         }
                         artifacts.push(rec);
                     }
                     Err(err) => {
                         failed_count += 1;
-                        log_lines.push(format!("[FAIL] {}: {err}", item.file_name));
+                        let reason = err.to_string();
+                        log_lines.push(format!("[FAIL] {}: {reason}", item.file_name));
+                        item_results.insert(
+                            item.item_key.clone(),
+                            QuickItemRecoveryResult {
+                                status: QuickVerifyStatus::Failed { reason },
+                                source_sha256: None,
+                                recovered_sha256: None,
+                                recovered_bytes: 0,
+                            },
+                        );
                     }
                 }
             }
         }
     }
 
+    // Remove empty intermediate `files/` directory when all recovered files moved cleanly into `output_dir`
+    let files_subdir = output_dir.join("files");
+    if files_subdir.is_dir() {
+        let _ = fs::remove_dir(&files_subdir);
+    }
+
     Ok(QuickRecoverSummary {
-        recovered_count,
+        matched_count,
+        mismatch_or_degraded_count,
         failed_count,
         total_recovered_bytes,
         output_dir: output_dir.to_path_buf(),
         detail_log: log_lines.join("\n"),
         artifacts,
+        item_results,
     })
 }
 
@@ -729,8 +1036,22 @@ fn unique_destination_path(output_dir: &Path, clean_name: &str) -> PathBuf {
     }
 }
 
-fn copy_readonly_file(src: &Path, dst: &Path) -> io::Result<u64> {
+fn copy_readonly_file_with_sha256(src: &Path, dst: &Path) -> io::Result<(u64, String)> {
     let mut reader = File::open(src)?;
     let mut writer = File::create(dst)?;
-    io::copy(&mut reader, &mut writer)
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total = 0u64;
+
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        writer.write_all(&buf[..n])?;
+        total = total.saturating_add(n as u64);
+    }
+    writer.flush()?;
+    Ok((total, hex::encode(hasher.finalize())))
 }

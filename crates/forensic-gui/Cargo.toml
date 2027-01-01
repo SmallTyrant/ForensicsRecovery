@@ -23,9 +23,11 @@ forensic-cli = { path = "../forensic-cli" }
 forensic-fs = { path = "../forensic-fs" }
 forensic-io = { path = "../forensic-io" }
 forensic-partition = { path = "../forensic-partition" }
+hex = "0.4"
 rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3"

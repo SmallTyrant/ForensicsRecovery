@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -9,7 +10,7 @@ use forensic_io::{compute_target_fingerprint_token, enumerate_raw_disks, RawDisk
 use crate::i18n::UiLanguage;
 use crate::quick_recovery::{
     enumerate_quick_disks, recover_selected_items_with_cancel, scan_recently_deleted_with_cancel,
-    QuickDeletedItem, QuickDiskChoice, QuickScanResult, QuickSourceKind,
+    QuickDeletedItem, QuickDiskChoice, QuickItemRecoveryResult, QuickScanResult, QuickSourceKind,
 };
 
 /// Discovered physical device row displayed in the GUI device selector & list view.
@@ -521,12 +522,15 @@ pub fn execute_gui_job(request: GuiJobRequest, lang: UiLanguage) -> GuiJobOutcom
     }
 }
 
-/// Asynchronous messages for Standard (Quick) Recovery mode background operations.
+/// Asynchronous messages for Standard (Quick) / Full-Image Selective Recovery mode.
 #[derive(Debug)]
 pub enum QuickWorkerEvent {
     DisksEnumerated(Vec<QuickDiskChoice>),
     ScanFinished(Result<QuickScanResult, String>),
-    RecoverFinished(GuiJobOutcome),
+    RecoverFinished {
+        outcome: GuiJobOutcome,
+        item_results: BTreeMap<String, QuickItemRecoveryResult>,
+    },
 }
 
 pub fn run_quick_list_disks() -> QuickWorkerEvent {
@@ -535,9 +539,14 @@ pub fn run_quick_list_disks() -> QuickWorkerEvent {
 
 pub fn run_quick_scan_deleted(
     source: QuickSourceKind,
+    include_active_files: bool,
     cancel_flag: Option<&AtomicBool>,
 ) -> QuickWorkerEvent {
-    QuickWorkerEvent::ScanFinished(scan_recently_deleted_with_cancel(&source, cancel_flag))
+    QuickWorkerEvent::ScanFinished(scan_recently_deleted_with_cancel(
+        &source,
+        include_active_files,
+        cancel_flag,
+    ))
 }
 
 pub fn run_quick_recover_selected(
@@ -547,36 +556,48 @@ pub fn run_quick_recover_selected(
     cancel_flag: Option<&AtomicBool>,
 ) -> QuickWorkerEvent {
     let title = match lang {
-        UiLanguage::Korean => "일반 복구 (선택 파일 복구)",
-        UiLanguage::English => "Standard Recovery (Selected Files)",
-        UiLanguage::Japanese => "通常復元（選択ファイル復元）",
+        UiLanguage::Korean => "선택 복구 및 해시 검증",
+        UiLanguage::English => "Selective Recovery & Hash Check",
+        UiLanguage::Japanese => "選択復元・ハッシュ検証",
     };
 
     match recover_selected_items_with_cancel(&items, &output_dir, cancel_flag) {
         Ok(summary) => {
             let headline = match lang {
                 UiLanguage::Korean => format!(
-                    "선택한 파일 {}개 복구 완료 (실패 {}개 · 총 {} 바이트)",
-                    summary.recovered_count, summary.failed_count, summary.total_recovered_bytes
+                    "해시 일치 {}개 · 해시 변경/주의 {}개 · 복구 실패 {}개 (총 {} 바이트)",
+                    summary.matched_count,
+                    summary.mismatch_or_degraded_count,
+                    summary.failed_count,
+                    summary.total_recovered_bytes
                 ),
                 UiLanguage::English => format!(
-                    "Recovered {} selected file(s) ({} failed · {} bytes)",
-                    summary.recovered_count, summary.failed_count, summary.total_recovered_bytes
+                    "Hash Matched: {} · Hash Changed/Partial: {} · Failed: {} ({} bytes)",
+                    summary.matched_count,
+                    summary.mismatch_or_degraded_count,
+                    summary.failed_count,
+                    summary.total_recovered_bytes
                 ),
                 UiLanguage::Japanese => format!(
-                    "選択したファイル {} 件の復元が完了しました（失敗 {} 件・合計 {} バイト）",
-                    summary.recovered_count, summary.failed_count, summary.total_recovered_bytes
+                    "ハッシュ一致 {} 件・変更/一部破損 {} 件・復元失敗 {} 件（合計 {} バイト）",
+                    summary.matched_count,
+                    summary.mismatch_or_degraded_count,
+                    summary.failed_count,
+                    summary.total_recovered_bytes
                 ),
             };
-            QuickWorkerEvent::RecoverFinished(GuiJobOutcome {
-                title: String::from(title),
-                success: summary.failed_count == 0,
-                headline,
-                detail_log: summary.detail_log,
-                openable_folder: Some(summary.output_dir),
-                devices: Vec::new(),
-                recovered_artifacts: summary.artifacts,
-            })
+            QuickWorkerEvent::RecoverFinished {
+                outcome: GuiJobOutcome {
+                    title: String::from(title),
+                    success: summary.failed_count == 0 && summary.mismatch_or_degraded_count == 0,
+                    headline,
+                    detail_log: summary.detail_log,
+                    openable_folder: Some(summary.output_dir),
+                    devices: Vec::new(),
+                    recovered_artifacts: summary.artifacts,
+                },
+                item_results: summary.item_results,
+            }
         }
         Err(err) => {
             let headline = match lang {
@@ -584,15 +605,18 @@ pub fn run_quick_recover_selected(
                 UiLanguage::English => format!("Selected recovery failed: {err}"),
                 UiLanguage::Japanese => format!("選択復元に失敗しました: {err}"),
             };
-            QuickWorkerEvent::RecoverFinished(GuiJobOutcome {
-                title: String::from(title),
-                success: false,
-                headline,
-                detail_log: err,
-                openable_folder: None,
-                devices: Vec::new(),
-                recovered_artifacts: Vec::new(),
-            })
+            QuickWorkerEvent::RecoverFinished {
+                outcome: GuiJobOutcome {
+                    title: String::from(title),
+                    success: false,
+                    headline,
+                    detail_log: err,
+                    openable_folder: None,
+                    devices: Vec::new(),
+                    recovered_artifacts: Vec::new(),
+                },
+                item_results: BTreeMap::new(),
+            }
         }
     }
 }

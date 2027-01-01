@@ -241,9 +241,43 @@ mod tests {
 
         let out_dir = tmp.path().join("quick_out");
         let summary = recover_selected_items(&items, &out_dir)?;
-        assert_eq!(summary.recovered_count, 1);
+        assert_eq!(summary.matched_count, 1);
+        assert_eq!(summary.mismatch_or_degraded_count, 0);
         assert_eq!(summary.failed_count, 0);
         assert_eq!(summary.artifacts.len(), 1);
+        let verified = summary
+            .item_results
+            .get(&items[0].item_key)
+            .ok_or("missing per-item verification result")?;
+        assert_eq!(
+            verified.status,
+            crate::quick_recovery::QuickVerifyStatus::HashMatched
+        );
+        assert!(verified.source_sha256.is_some());
+        assert_eq!(verified.source_sha256, verified.recovered_sha256);
+
+        // 1b. Full-image selective scan (`include_active_files = true`) lists BOTH active & deleted entries
+        let active_img_path = tmp.path().join("full_image_active_and_del.img");
+        let mut active_plus_del = build_synthetic_fat32_with_pdf();
+        // Keep entry 0 (HELLO.TXT) active, add entry 1 deleted
+        let e2_off = 40 * 512 + 32;
+        active_plus_del[e2_off..e2_off + 11].copy_from_slice(b"\xE5ELETED TXT");
+        active_plus_del[e2_off + 11] = 0x20;
+        active_plus_del[e2_off + 26..e2_off + 28].copy_from_slice(&4u16.to_le_bytes());
+        active_plus_del[e2_off + 28..e2_off + 32].copy_from_slice(&6u32.to_le_bytes());
+        active_plus_del[40 * 512 + 2048..40 * 512 + 2054].copy_from_slice(b"DEL_OK");
+        fs::write(&active_img_path, &active_plus_del)?;
+
+        let full_scan = crate::quick_recovery::scan_recently_deleted_with_cancel(
+            &QuickSourceKind::ImageFile {
+                path: active_img_path,
+            },
+            true,
+            None,
+        )?;
+        assert_eq!(full_scan.items.len(), 2);
+        assert!(full_scan.items.iter().any(|i| !i.is_deleted));
+        assert!(full_scan.items.iter().any(|i| i.is_deleted));
 
         // 2. Verify Windows $Recycle.Bin $I v2 metadata parser
         let mut i_meta = Vec::new();
@@ -276,6 +310,7 @@ mod tests {
         let cancel_flag = AtomicBool::new(true);
         let cancelled_scan = crate::quick_recovery::scan_recently_deleted_with_cancel(
             &QuickSourceKind::ImageFile { path: img_path },
+            true,
             Some(&cancel_flag),
         );
         assert!(cancelled_scan.is_err());
@@ -289,6 +324,7 @@ mod tests {
                 file_name: String::from("clip.mp4"),
                 original_path: String::from("C:\\Users\\demo\\clip.mp4"),
                 size_bytes: 1024,
+                is_deleted: true,
                 deleted_or_modified_time: String::from("2026-12-30T00:00:00Z"),
                 source_label: String::from("RecycleBin"),
                 backing: QuickItemBacking::RecycleBinFile {
