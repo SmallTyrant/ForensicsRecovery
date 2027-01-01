@@ -776,6 +776,7 @@ impl ForensicGuiApp {
         let mut close_clicked = false;
 
         const HELP_MODAL_WIDTH: f32 = 580.0;
+        let max_modal_h = (ctx.screen_rect().height() - 60.0).max(320.0);
         egui::Window::new(format!("❓ {} — {}", t.help_modal_header, topic.title))
             .id(Id::new("contextual_help_modal_window"))
             .collapsible(false)
@@ -783,6 +784,7 @@ impl ForensicGuiApp {
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .min_width(HELP_MODAL_WIDTH)
             .max_width(HELP_MODAL_WIDTH)
+            .max_height(max_modal_h)
             .show(ctx, |ui| {
                 ui.set_width(HELP_MODAL_WIDTH);
                 Frame::NONE
@@ -1645,23 +1647,23 @@ impl ForensicGuiApp {
 
                     ui.add_space(4.0);
                     let extra_err = if self.quick_outdir_error.is_some() {
-                        36.0
+                        44.0
                     } else {
                         0.0
                     };
                     let extra_raw_log = if self.last_outcome.is_some() && self.show_raw_log {
-                        148.0
+                        152.0
                     } else {
                         0.0
                     };
                     let reserved_bottom = if self.running_job_label.is_some() {
-                        286.0 + extra_err
+                        294.0 + extra_err
                     } else if self.last_outcome.is_some() {
-                        264.0 + extra_raw_log + extra_err
+                        286.0 + extra_raw_log + extra_err
                     } else {
                         186.0 + extra_err
                     };
-                    let list_height = (ui.available_height() - reserved_bottom).max(64.0);
+                    let list_height = (ui.available_height() - reserved_bottom).max(56.0);
                     let results_map = &self.quick_item_results;
                     let mut preview_candidate: Option<QuickDeletedItem> = None;
 
@@ -1962,17 +1964,22 @@ impl ForensicGuiApp {
                 });
 
                 if let Some(ref err_msg) = self.quick_outdir_error {
+                    let err_inner_w = (ui.available_width() - 22.0).max(200.0);
                     Frame::NONE
                         .fill(BADGE_RED_BG)
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(Margin::symmetric(10, 5))
                         .stroke(Stroke::new(1.0_f32, Color32::from_rgb(239, 68, 68)))
                         .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(format!("🚫 {err_msg}"))
-                                    .size(12.4)
-                                    .strong()
-                                    .color(BADGE_RED_FG),
+                            ui.set_width(err_inner_w);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("🚫 {err_msg}"))
+                                        .size(12.4)
+                                        .strong()
+                                        .color(BADGE_RED_FG),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Wrap),
                             );
                         });
                     ui.add_space(4.0);
@@ -2042,12 +2049,12 @@ impl ForensicGuiApp {
         Frame::NONE
             .fill(BG_CARD)
             .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::same(20))
+            .inner_margin(Margin::symmetric(18, 12))
             .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
             .show(ui, |ui| {
-                ui.label(RichText::new(t.recover_title).size(19.0).strong());
-                ui.label(RichText::new(t.recover_desc).color(TEXT_MUTED));
-                ui.add_space(10.0);
+                ui.label(RichText::new(t.recover_title).size(18.0).strong());
+                ui.label(RichText::new(t.recover_desc).size(12.8).color(TEXT_MUTED));
+                ui.add_space(6.0);
 
                 Self::render_form_row(ui, |ui| {
                     Self::render_form_label(ui, t.recover_lbl_input, true);
@@ -2111,7 +2118,7 @@ impl ForensicGuiApp {
                     }
                 });
 
-                ui.add_space(6.0);
+                ui.add_space(4.0);
                 ui.checkbox(&mut self.recover_carve, t.recover_chk_carve);
                 if self.recover_carve {
                     ui.indent("carve_scope_indent", |ui| {
@@ -2121,7 +2128,7 @@ impl ForensicGuiApp {
                 ui.checkbox(&mut self.recover_export_reports, t.recover_chk_reports);
 
                 self.render_case_meta_collapsible(ui);
-                ui.add_space(8.0);
+                ui.add_space(6.0);
 
                 let ready = !self.recover_input.trim().is_empty()
                     && !self.recover_output_dir.trim().is_empty();
@@ -2154,12 +2161,12 @@ impl ForensicGuiApp {
         Frame::NONE
             .fill(BG_CARD)
             .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::same(20))
+            .inner_margin(Margin::symmetric(18, 14))
             .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
             .show(ui, |ui| {
-                ui.label(RichText::new(t.acquire_title).size(19.0).strong());
-                ui.label(RichText::new(t.acquire_desc).color(TEXT_MUTED));
-                ui.add_space(10.0);
+                ui.label(RichText::new(t.acquire_title).size(18.5).strong());
+                ui.label(RichText::new(t.acquire_desc).size(12.8).color(TEXT_MUTED));
+                ui.add_space(6.0);
 
                 Self::render_form_row(ui, |ui| {
                     Self::render_form_label(ui, t.acquire_lbl_source, true);
@@ -2300,12 +2307,12 @@ impl ForensicGuiApp {
         Frame::NONE
             .fill(BG_CARD)
             .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::same(20))
+            .inner_margin(Margin::symmetric(18, 14))
             .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
             .show(ui, |ui| {
-                ui.label(RichText::new(t.clone_title).size(19.0).strong());
-                ui.label(RichText::new(t.clone_desc).color(TEXT_MUTED));
-                ui.add_space(10.0);
+                ui.label(RichText::new(t.clone_title).size(18.5).strong());
+                ui.label(RichText::new(t.clone_desc).size(12.8).color(TEXT_MUTED));
+                ui.add_space(6.0);
 
                 Self::render_form_row(ui, |ui| {
                     Self::render_form_label(ui, t.clone_lbl_source, true);
@@ -2750,6 +2757,8 @@ impl ForensicGuiApp {
             let pct_label = format!("{pct:.1}%");
 
             let mut cancel_clicked = false;
+            let panel_w = ui.available_width();
+            let inner_w = (panel_w - 28.0).max(200.0);
             ui.add_space(8.0);
             Frame::NONE
                 .fill(ACCENT_BLUE_LIGHT)
@@ -2757,16 +2766,22 @@ impl ForensicGuiApp {
                 .inner_margin(Margin::symmetric(14, 10))
                 .stroke(Stroke::new(1.5_f32, ACCENT_BLUE))
                 .show(ui, |ui| {
+                    ui.set_width(inner_w);
                     ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), 28.0),
+                        egui::vec2(inner_w, 28.0),
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             ui.spinner();
-                            ui.label(
-                                RichText::new(format!("{job_label} ({elapsed_str})"))
-                                    .size(14.0)
-                                    .strong()
-                                    .color(ACCENT_BLUE),
+                            let lbl_max_w = (inner_w - 210.0).max(120.0);
+                            ui.add_sized(
+                                egui::vec2(lbl_max_w, 24.0),
+                                egui::Label::new(
+                                    RichText::new(format!("{job_label} ({elapsed_str})"))
+                                        .size(14.0)
+                                        .strong()
+                                        .color(ACCENT_BLUE),
+                                )
+                                .truncate(),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let cancel_btn = egui::Button::new(
@@ -2797,7 +2812,7 @@ impl ForensicGuiApp {
                     );
                     ui.add_space(6.0);
                     let bar = egui::ProgressBar::new(fraction)
-                        .desired_width(ui.available_width())
+                        .desired_width(inner_w)
                         .desired_height(18.0)
                         .fill(ACCENT_BLUE)
                         .text(RichText::new(&pct_label).size(12.0).strong().color(
@@ -2841,7 +2856,9 @@ impl ForensicGuiApp {
             None => return,
         };
 
-        ui.add_space(14.0);
+        let panel_w = ui.available_width();
+        let banner_inner_w = (panel_w - 28.0).max(200.0);
+        ui.add_space(8.0);
         let (bg, fg, border) = if outcome_success {
             (
                 BADGE_GREEN_BG,
@@ -2855,51 +2872,78 @@ impl ForensicGuiApp {
         Frame::NONE
             .fill(bg)
             .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::same(16))
+            .inner_margin(Margin::symmetric(14, 10))
             .stroke(Stroke::new(1.5_f32, border))
             .show(ui, |ui| {
-                ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), 30.0),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.label(
-                            RichText::new(format!("[{outcome_title}] {outcome_headline}"))
-                                .size(14.5)
-                                .strong()
-                                .color(fg),
+                ui.set_width(banner_inner_w);
+                if let Some(ref folder) = openable_folder {
+                    let btn_reserve = 190.0;
+                    let text_w = (banner_inner_w - btn_reserve - 8.0).max(160.0);
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(text_w);
+                            ui.set_max_width(text_w);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("[{outcome_title}] {outcome_headline}"))
+                                        .size(13.6)
+                                        .strong()
+                                        .color(fg),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Wrap),
+                            );
+                        });
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(btn_reserve, 30.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                if self.button_with_help(
+                                    ui,
+                                    t.btn_open_folder,
+                                    HelpId::OpenOutputFolder,
+                                ) {
+                                    Self::open_folder_in_os_explorer(folder);
+                                }
+                            },
                         );
-                        if let Some(ref folder) = openable_folder {
-                            ui.add_space(12.0);
-                            if self.button_with_help(
-                                ui,
-                                t.btn_open_folder,
-                                HelpId::OpenOutputFolder,
-                            ) {
-                                Self::open_folder_in_os_explorer(folder);
-                            }
-                        }
-                    },
-                );
+                    });
+                } else {
+                    ui.vertical(|ui| {
+                        ui.set_width(banner_inner_w);
+                        ui.set_max_width(banner_inner_w);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("[{outcome_title}] {outcome_headline}"))
+                                    .size(13.6)
+                                    .strong()
+                                    .color(fg),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Wrap),
+                        );
+                    });
+                }
             });
 
         // Interactive Recovered Files Explorer Table (shown in Forensic mode; Standard mode shows inline color badges)
         let in_quick_standard_mode = self.screen == ActiveScreen::Recover
             && self.recover_sub_mode == RecoverSubMode::Standard;
         if !artifacts.is_empty() && !in_quick_standard_mode {
-            ui.add_space(12.0);
+            let list_inner_w = (panel_w - 28.0).max(200.0);
+            ui.add_space(8.0);
             Frame::NONE
                 .fill(BG_CARD)
                 .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::same(16))
+                .inner_margin(Margin::symmetric(14, 10))
                 .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(t.recovered_list_title).size(16.0).strong());
-                        ui.add_space(8.0);
+                    ui.set_width(list_inner_w);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(t.recovered_list_title).size(15.5).strong());
+                        ui.add_space(6.0);
                         ui.add(
                             egui::TextEdit::singleline(&mut self.artifact_search)
                                 .hint_text(t.search_hint)
-                                .desired_width(210.0),
+                                .desired_width(195.0),
                         );
                         self.filter_button_with_help(
                             ui,
@@ -2926,18 +2970,25 @@ impl ForensicGuiApp {
                             HelpId::FilterFailedOrTrimmed,
                         );
                     });
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
 
                     let q = self.artifact_search.trim().to_lowercase();
-                    let raw_reserve = if self.show_raw_log { 164.0 } else { 36.0 };
-                    let art_list_h = (ui.available_height() - 56.0 - raw_reserve).max(90.0);
-                    egui::ScrollArea::vertical()
+                    let raw_reserve = if detail_log.is_empty() {
+                        0.0
+                    } else if self.show_raw_log {
+                        148.0
+                    } else {
+                        34.0
+                    };
+                    let art_list_h = (ui.available_height() - 28.0 - raw_reserve).max(48.0);
+                    egui::ScrollArea::both()
                         .id_salt("recovered_artifacts_scroll")
+                        .max_width(list_inner_w)
                         .max_height(art_list_h)
                         .show(ui, |ui| {
                             egui::Grid::new("recovered_artifacts_grid")
                                 .striped(true)
-                                .spacing([12.0, 8.0])
+                                .spacing([12.0, 6.0])
                                 .show(ui, |ui| {
                                     ui.label(RichText::new("ID").strong());
                                     ui.label(RichText::new(t.col_art_status).strong());
@@ -3006,20 +3057,36 @@ impl ForensicGuiApp {
         }
 
         if !detail_log.is_empty() {
-            ui.add_space(8.0);
+            ui.add_space(6.0);
             ui.checkbox(&mut self.show_raw_log, t.chk_show_raw_log);
             if self.show_raw_log {
+                let log_inner_w = (panel_w - 24.0).max(200.0);
+                let max_cap = if artifacts.is_empty() || in_quick_standard_mode {
+                    210.0
+                } else {
+                    120.0
+                };
+                let log_h = (ui.available_height() - 22.0).clamp(36.0, max_cap);
                 Frame::NONE
                     .fill(Color32::WHITE)
                     .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::same(12))
+                    .inner_margin(Margin::symmetric(12, 8))
                     .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
                     .show(ui, |ui| {
+                        ui.set_width(log_inner_w);
                         egui::ScrollArea::vertical()
                             .id_salt("raw_detail_log_scroll")
-                            .max_height(125.0)
+                            .max_height(log_h)
                             .show(ui, |ui| {
-                                ui.monospace(&detail_log);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&detail_log)
+                                            .monospace()
+                                            .size(11.6)
+                                            .color(TEXT_PRIMARY),
+                                    )
+                                    .wrap_mode(egui::TextWrapMode::Wrap),
+                                );
                             });
                     });
             }
@@ -3065,6 +3132,7 @@ impl ForensicGuiApp {
         let t = ui_text(self.lang());
         let mut close_clicked = false;
         const PREVIEW_MODAL_WIDTH: f32 = 640.0;
+        let max_preview_h = (ctx.screen_rect().height() - 60.0).max(360.0);
 
         let (surv_txt, surv_bg, surv_fg) = match modal.data.survival_hint {
             QuickSurvivalHint::High => (t.quick_survival_high, BADGE_GREEN_BG, BADGE_GREEN_FG),
@@ -3084,6 +3152,7 @@ impl ForensicGuiApp {
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .min_width(PREVIEW_MODAL_WIDTH)
         .max_width(PREVIEW_MODAL_WIDTH)
+        .max_height(max_preview_h)
         .show(ctx, |ui| {
             ui.set_width(PREVIEW_MODAL_WIDTH);
 
