@@ -455,3 +455,66 @@ fn carves_hwp_hwpx_heic_and_7z_accurately_and_rejects_non_hwp_ole_decoy() -> Tes
 
     Ok(())
 }
+
+#[test]
+fn carves_linearized_pdf_past_first_eof_and_classifies_pptx() -> TestResult {
+    let tmp = TempDir::new()?;
+    let mut disk = vec![0u8; 64 * 1024];
+
+    // Build an Adobe Linearized PDF with intermediate `%%EOF\r\n` + spaces + body + final `%%EOF\r\n`
+    let body_after_lin_header = concat!(
+        "endobj\r\nxref\r\n1 1\r\n0000000016 00000 n\r\ntrailer<</Size 2>>\r\nstartxref\r\n0\r\n%%EOF\r\n",
+        "                                                                                \r\n",
+        "2 0 obj\r\n<< /Type /Page /Contents (Linearized Body Payload) >>\r\nendobj\r\n",
+        "xref\r\n0 1\r\ntrailer<</Root 2 0 R>>\r\nstartxref\r\n116\r\n%%EOF\r\n"
+    );
+    let prefix_head = "%PDF-1.6\r\n1 0 obj <</Linearized 1/L ";
+    let prefix_tail = "/O 2>>\r\n";
+    let approx_len = prefix_head.len() + 3 + prefix_tail.len() + body_after_lin_header.len();
+    let lin_pdf = format!("{prefix_head}{approx_len}{prefix_tail}{body_after_lin_header}");
+    assert_eq!(lin_pdf.len(), approx_len);
+    let lin_pdf_bytes = lin_pdf.as_bytes();
+
+    // Place a second back-to-back standard PDF right after `lin_pdf` (separated only by spaces) to ensure zero merging!
+    let second_pdf = build_pdf();
+    let pptx = build_stored_zip(&[
+        ("[Content_Types].xml", b"<Types/>"),
+        ("ppt/presentation.xml", b"<p:presentation/>"),
+    ]);
+
+    disk[4096..4096 + lin_pdf_bytes.len()].copy_from_slice(lin_pdf_bytes);
+    let second_off = 4096 + lin_pdf_bytes.len() + 4;
+    disk[4096 + lin_pdf_bytes.len()..second_off].fill(b' ');
+    disk[second_off..second_off + second_pdf.len()].copy_from_slice(&second_pdf);
+    disk[16_384..16_384 + pptx.len()].copy_from_slice(&pptx);
+
+    let dev = MemoryBlockDevice::new("carve-linearized-pdf-pptx", 512, disk)?;
+    let rep = carve_device_to_dir(
+        &dev,
+        None,
+        &tmp.path().join("out"),
+        &CarverConfig::default(),
+    )?;
+
+    assert_eq!(rep.artifacts.len(), 3);
+    assert_eq!(rep.artifacts[0].discovery_method, "Carving_PDF");
+    assert_eq!(rep.artifacts[0].status, RecoveryStatus::VerifiedFull);
+    assert_eq!(rep.artifacts[0].recovered_bytes, lin_pdf_bytes.len() as u64);
+    assert_eq!(
+        rep.artifacts[0].sha256_recovered,
+        Some(sha256_hex(lin_pdf_bytes))
+    );
+
+    assert_eq!(rep.artifacts[1].discovery_method, "Carving_PDF");
+    assert_eq!(rep.artifacts[1].status, RecoveryStatus::VerifiedFull);
+    assert_eq!(
+        rep.artifacts[1].sha256_recovered,
+        Some(sha256_hex(&second_pdf))
+    );
+
+    assert_eq!(rep.artifacts[2].discovery_method, "Carving_PPTX");
+    assert_eq!(rep.artifacts[2].status, RecoveryStatus::VerifiedFull);
+    assert_eq!(rep.artifacts[2].sha256_recovered, Some(sha256_hex(&pptx)));
+
+    Ok(())
+}

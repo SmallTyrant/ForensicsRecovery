@@ -7,7 +7,7 @@ use crate::stage1::SignatureFamily;
 
 const CURSOR_WINDOW_BYTES: usize = 64 * 1024;
 
-/// Final identified carved file format (refining `ZipContainer` into `Zip`, `Docx`, `Xlsx`, or `Hwpx`,
+/// Final identified carved file format (refining `ZipContainer` into `Zip`, `Docx`, `Xlsx`, `Pptx`, or `Hwpx`,
 /// and ISO-BMFF `ftyp` into `Mp4` or `Heic`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
@@ -17,6 +17,7 @@ pub enum CarvedFileType {
     Zip,
     Docx,
     Xlsx,
+    Pptx,
     Hwpx,
     Hwp,
     Pdf,
@@ -33,6 +34,7 @@ impl CarvedFileType {
             Self::Zip => "zip",
             Self::Docx => "docx",
             Self::Xlsx => "xlsx",
+            Self::Pptx => "pptx",
             Self::Hwpx => "hwpx",
             Self::Hwp => "hwp",
             Self::Pdf => "pdf",
@@ -49,6 +51,7 @@ impl CarvedFileType {
             Self::Zip => "Carving_ZIP",
             Self::Docx => "Carving_DOCX",
             Self::Xlsx => "Carving_XLSX",
+            Self::Pptx => "Carving_PPTX",
             Self::Hwpx => "Carving_HWPX",
             Self::Hwp => "Carving_HWP",
             Self::Pdf => "Carving_PDF",
@@ -718,6 +721,8 @@ fn validate_zip_container(cursor: &mut BoundedStreamCursor<'_>) -> CoreResult<Va
                     file_type = CarvedFileType::Docx;
                 } else if name_buf.starts_with(b"xl/") {
                     file_type = CarvedFileType::Xlsx;
+                } else if name_buf.starts_with(b"ppt/") {
+                    file_type = CarvedFileType::Pptx;
                 } else if name_buf == b"Contents/header.xml"
                     || name_buf.starts_with(b"Contents/section")
                     || name_buf == b"Contents/content.hpf"
@@ -936,8 +941,97 @@ fn validate_zip_container(cursor: &mut BoundedStreamCursor<'_>) -> CoreResult<Va
 }
 
 // ============================================================================
-// 4. PDF (`%PDF-` + Object / Xref Check + `%%EOF`) Validator
+// 4. PDF (`%PDF-` + Linearized `/L` & Incremental Revision Aware `%%EOF`) Validator
 // ============================================================================
+
+/// Extracts the declared total file length `/L <bytes>` from an Adobe Linearized PDF
+/// (`Fast Web View`) parameter dictionary within the first 1024 bytes, if present.
+fn parse_pdf_linearized_length(cursor: &mut BoundedStreamCursor<'_>) -> CoreResult<Option<u64>> {
+    let probe_len = (cursor.max_len() as usize).min(1024);
+    if probe_len < 32 {
+        return Ok(None);
+    }
+    let mut head = vec![0u8; probe_len];
+    if !cursor.read_exact_rel(0, &mut head)? {
+        return Ok(None);
+    }
+    let Some(lin_pos) = head.windows(11).position(|w| w == b"/Linearized") else {
+        return Ok(None);
+    };
+    let tail = &head[lin_pos + 11..];
+    // Find `/L` followed by whitespace and digits inside the linearization dictionary
+    let mut i = 0usize;
+    while i + 2 < tail.len() {
+        if tail[i] == b'>' && tail[i + 1] == b'>' {
+            break;
+        }
+        if tail[i] == b'/' && tail[i + 1] == b'L' && tail[i + 2].is_ascii_whitespace() {
+            let mut j = i + 2;
+            while j < tail.len() && tail[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            let num_start = j;
+            while j < tail.len() && tail[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j > num_start {
+                if let Ok(s) = std::str::from_utf8(&tail[num_start..j]) {
+                    if let Ok(len_val) = s.parse::<u64>() {
+                        if len_val >= 64 {
+                            return Ok(Some(len_val));
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    Ok(None)
+}
+
+/// Checks whether the stream after `%%EOF` (skipping up to 512 bytes of PDF whitespace/padding)
+/// continues with another object/revision of the *same* PDF (while stopping cleanly before a new `%PDF-`).
+fn pdf_continues_after_eof(
+    cursor: &mut BoundedStreamCursor<'_>,
+    start_rel: u64,
+) -> CoreResult<bool> {
+    let mut p = start_rel;
+    let limit = start_rel.saturating_add(512).min(cursor.max_len());
+    while p < limit {
+        let Some(b) = cursor.read_byte(p)? else {
+            return Ok(false);
+        };
+        if matches!(b, b' ' | b'\t' | b'\r' | b'\n' | 0x0C) {
+            p += 1;
+        } else {
+            break;
+        }
+    }
+    if p >= cursor.max_len() {
+        return Ok(false);
+    }
+
+    let peek_len = ((cursor.max_len() - p) as usize).min(32);
+    let mut peek = vec![0u8; peek_len];
+    if !cursor.read_exact_rel(p, &mut peek)? {
+        return Ok(false);
+    }
+
+    // Never concatenate two adjacent independent PDFs!
+    if peek.starts_with(b"%PDF-") {
+        return Ok(false);
+    }
+    if peek[0] == b'%' {
+        return Ok(true);
+    }
+    if peek.starts_with(b"xref") || peek.starts_with(b"trailer") {
+        return Ok(true);
+    }
+    if peek[0].is_ascii_digit() && peek.windows(4).any(|w| w == b" obj") {
+        return Ok(true);
+    }
+    Ok(false)
+}
 
 fn validate_pdf(cursor: &mut BoundedStreamCursor<'_>) -> CoreResult<ValidationOutcome> {
     let mut hdr = [0u8; 8];
@@ -948,7 +1042,9 @@ fn validate_pdf(cursor: &mut BoundedStreamCursor<'_>) -> CoreResult<ValidationOu
         return Ok(ValidationOutcome::RejectFalsePositive);
     }
 
-    // Stream through PDF in overlapping 4 KiB windows searching for `obj` / `endobj` / `startxref` and `%%EOF`
+    let linearized_len = parse_pdf_linearized_length(cursor)?;
+
+    // Stream through PDF in overlapping 4 KiB windows searching for `endobj` / `startxref` and `%%EOF`
     let step = 4096usize;
     let overlap = 32usize;
     let mut win = vec![0u8; step + overlap];
@@ -981,13 +1077,39 @@ fn validate_pdf(cursor: &mut BoundedStreamCursor<'_>) -> CoreResult<ValidationOu
                 if cursor.read_byte(end_rel)? == Some(b'\n') {
                     end_rel += 1;
                 }
+                if last_eof_end.is_some_and(|prev| end_rel <= prev) {
+                    continue;
+                }
                 last_eof_end = Some(end_rel);
 
-                // Check if immediately followed by an incremental PDF update revision (`0..9` or `%`);
-                // if followed by NUL padding or non-PDF bytes, stop cleanly right at this `%%EOF`!
-                let next_b = cursor.read_byte(end_rel)?.unwrap_or(0);
-                let continues_revision = next_b.is_ascii_digit() || next_b == b'%';
-                if !continues_revision {
+                // Linearized PDFs (`Fast Web View`) emit an intermediate `%%EOF` after the first-page xref
+                // well before the declared `/L <total_len>` end of file — keep scanning until `expected_len`!
+                if let Some(exp_len) = linearized_len {
+                    if end_rel.saturating_add(4) < exp_len {
+                        continue;
+                    }
+                    // Reached the declared linearized end-of-file!
+                    if end_rel <= exp_len.saturating_add(4) {
+                        return Ok(if saw_obj && saw_startxref {
+                            ValidationOutcome::VerifiedFull {
+                                file_type: CarvedFileType::Pdf,
+                                carved_len: end_rel,
+                            }
+                        } else {
+                            ValidationOutcome::CarvedConflict {
+                                file_type: CarvedFileType::Pdf,
+                                carved_len: end_rel,
+                                reason: String::from(
+                                    "PDF reached %%EOF without complete endobj/startxref structure",
+                                ),
+                            }
+                        });
+                    }
+                }
+
+                // For non-linearized PDFs, skip whitespace after `%%EOF` to detect incremental updates
+                // while stopping cleanly before NUL slack, random disk bytes, or an adjacent `%PDF-`.
+                if !pdf_continues_after_eof(cursor, end_rel)? {
                     return Ok(if saw_obj && saw_startxref {
                         ValidationOutcome::VerifiedFull {
                             file_type: CarvedFileType::Pdf,
@@ -1010,6 +1132,17 @@ fn validate_pdf(cursor: &mut BoundedStreamCursor<'_>) -> CoreResult<ValidationOu
             break;
         }
         pos += step as u64;
+    }
+
+    if let Some(exp_len) = linearized_len {
+        if exp_len > cursor.max_len() {
+            return Ok(ValidationOutcome::PartialTruncated {
+                file_type: CarvedFileType::Pdf,
+                carved_len: cursor.max_len(),
+                expected_len: exp_len,
+                reason: format!("Linearized PDF ({exp_len} bytes) exceeded max_carve_size or EOF"),
+            });
+        }
     }
 
     if let Some(end_rel) = last_eof_end {

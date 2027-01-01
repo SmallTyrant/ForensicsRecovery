@@ -166,6 +166,17 @@ impl ParsedExt4Inode {
     }
 }
 
+/// Unlinked `ext2` directory slack entry whose `inode` field was zeroed (`s_ino == 0`) on `unlink`,
+/// retaining its filename and neighboring active inode numbers (`prev_ino`, `next_ino`).
+#[derive(Debug, Clone)]
+struct ZeroInoSlackEntry {
+    full_path: String,
+    file_name: String,
+    prev_ino: u32,
+    next_ino: u32,
+    claimed: bool,
+}
+
 /// Pure-Rust read-only ext4 [`FileSystemAdapter`] supporting 32B/64B Block Group Descriptors,
 /// Extent Trees (`EXT4_EXTENTS_FL`), Direct/Indirect block pointers, and Deleted Inode scanning.
 #[derive(Default)]
@@ -588,6 +599,7 @@ impl Ext4Adapter {
 
     /// Walks the active ext4 directory tree from Root Inode `2` to map `(ino -> full_path)`
     /// (including slack-space unlinked directory entries hiding inside widened `rec_len` records!).
+    #[allow(clippy::too_many_arguments)]
     fn walk_directory_paths(
         device: &dyn BlockDevice,
         sb: &Ext4Superblock,
@@ -596,6 +608,7 @@ impl Ext4Adapter {
         dir_path: &str,
         visited_dirs: &mut BTreeSet<u32>,
         ino_paths: &mut BTreeMap<u32, (String, String, bool)>,
+        zero_ino_slacks: &mut Vec<ZeroInoSlackEntry>,
     ) -> CoreResult<()> {
         if !visited_dirs.insert(dir_ino) {
             return Ok(());
@@ -657,7 +670,18 @@ impl Ext4Adapter {
                     }
                 }
 
-                // Forensic slack scan inside widened `rec_len` for unlinked `ext4_dir_entry_2` records!
+                let next_entry_ino = if pos + rec_len + 4 <= block_slice.len() {
+                    u32::from_le_bytes([
+                        block_slice[pos + rec_len],
+                        block_slice[pos + rec_len + 1],
+                        block_slice[pos + rec_len + 2],
+                        block_slice[pos + rec_len + 3],
+                    ])
+                } else {
+                    0
+                };
+
+                // Forensic slack scan inside widened `rec_len` for unlinked `ext2/3/4` directory records!
                 let actual_used = (8 + name_len).div_ceil(4) * 4;
                 let mut slack_pos = pos + actual_used;
                 while slack_pos + 8 < pos + rec_len {
@@ -672,15 +696,18 @@ impl Ext4Adapter {
                         block_slice[slack_pos + 5],
                     ]) as usize;
                     let s_name_len = block_slice[slack_pos + 6] as usize;
+                    let s_file_type = block_slice[slack_pos + 7];
 
-                    if s_ino >= sb.first_non_reserved_ino
-                        && s_ino <= sb.inodes_count
-                        && s_name_len > 0
+                    if s_name_len > 0
                         && s_rec_len >= 8 + s_name_len
+                        && s_rec_len.is_multiple_of(4)
                         && slack_pos + 8 + s_name_len <= pos + rec_len
                     {
                         let raw_name = &block_slice[slack_pos + 8..slack_pos + 8 + s_name_len];
-                        if raw_name.iter().all(|&b| b >= 0x20 && b != b'/') {
+                        if s_ino >= sb.first_non_reserved_ino
+                            && s_ino <= sb.inodes_count
+                            && raw_name.iter().all(|&b| b >= 0x20 && b != b'/')
+                        {
                             let s_name = String::from_utf8_lossy(raw_name).to_string();
                             let s_full = if dir_path == "/" {
                                 format!("/{s_name}")
@@ -688,6 +715,27 @@ impl Ext4Adapter {
                                 format!("{dir_path}/{s_name}")
                             };
                             ino_paths.entry(s_ino).or_insert((s_full, s_name, true));
+                        } else if s_ino == 0 && matches!(s_file_type, 0 | 1) {
+                            if let Ok(s_name) = std::str::from_utf8(raw_name) {
+                                if !s_name.is_empty()
+                                    && s_name != "."
+                                    && s_name != ".."
+                                    && s_name.chars().all(|c| !c.is_control() && c != '/')
+                                {
+                                    let s_full = if dir_path == "/" {
+                                        format!("/{s_name}")
+                                    } else {
+                                        format!("{dir_path}/{s_name}")
+                                    };
+                                    zero_ino_slacks.push(ZeroInoSlackEntry {
+                                        full_path: s_full,
+                                        file_name: String::from(s_name),
+                                        prev_ino: entry_ino,
+                                        next_ino: next_entry_ino,
+                                        claimed: false,
+                                    });
+                                }
+                            }
                         }
                     }
                     let step = if s_rec_len >= 8 && s_rec_len.is_multiple_of(4) {
@@ -711,6 +759,7 @@ impl Ext4Adapter {
                 &sub_path,
                 visited_dirs,
                 ino_paths,
+                zero_ino_slacks,
             )?;
         }
 
@@ -738,6 +787,7 @@ impl FileSystemAdapter for Ext4Adapter {
         // Pass 1: Walk directory tree from Root Inode 2 (including slack deleted entries)
         let mut visited_dirs = BTreeSet::new();
         let mut ino_paths: BTreeMap<u32, (String, String, bool)> = BTreeMap::new();
+        let mut zero_ino_slacks: Vec<ZeroInoSlackEntry> = Vec::new();
         Self::walk_directory_paths(
             device,
             &sb,
@@ -746,6 +796,7 @@ impl FileSystemAdapter for Ext4Adapter {
             "/",
             &mut visited_dirs,
             &mut ino_paths,
+            &mut zero_ino_slacks,
         )?;
 
         // Pass 2: Sweep Inode Table (`1..=min(inodes_count, MAX_EXT4_INODES_SCAN)`) to catalog
@@ -850,6 +901,96 @@ impl FileSystemAdapter for Ext4Adapter {
                 timestamps_utc: parsed.timestamps_utc,
                 extra_attributes,
             });
+        }
+
+        // Pass 3: Correlate unlinked ext2 directory slack entries (`s_ino == 0`) to orphaned deleted
+        // inodes strictly when uniquely bracketed by adjacent directory inodes (`prev < ino < next`)
+        // or uniquely 1-to-1 in the volume (zero ambiguous guessing).
+        if !zero_ino_slacks.is_empty() {
+            let mut orphan_slots: Vec<(usize, u32)> = entries
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, e)| {
+                    if e.is_deleted && e.original_path.starts_with("/[OrphanInode]/") {
+                        e.extra_attributes
+                            .get("inode_number")
+                            .and_then(|s| s.parse::<u32>().ok())
+                            .map(|ino| (idx, ino))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+
+            // 3A. Exact neighbor-inode bracket matching (`prev_ino < orphan_ino < next_ino`)
+            let mut matched_orphans = BTreeSet::new();
+            for &(entry_idx, ino) in &orphan_slots {
+                let mut candidates: Vec<usize> = zero_ino_slacks
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(s_idx, s)| {
+                        if s.claimed || s.prev_ino == 0 || s.next_ino == 0 {
+                            return None;
+                        }
+                        let lo = s.prev_ino.min(s.next_ino);
+                        let hi = s.prev_ino.max(s.next_ino);
+                        if lo < ino && ino < hi {
+                            Some(s_idx)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                if candidates.len() == 1 {
+                    let s_idx = candidates.remove(0);
+                    zero_ino_slacks[s_idx].claimed = true;
+                    matched_orphans.insert(entry_idx);
+                    let slack = &zero_ino_slacks[s_idx];
+                    let entry = &mut entries[entry_idx];
+                    entry.original_path = slack.full_path.clone();
+                    entry.file_name = slack.file_name.clone();
+                    let tag = format!(
+                        "EXT2_SLACK_NAME_CORRELATED: restored filename '{}' from zeroed-inode directory slack between inodes #{} and #{}",
+                        slack.file_name, slack.prev_ino, slack.next_ino
+                    );
+                    entry
+                        .extra_attributes
+                        .entry(String::from(ATTR_FORENSIC_NOTES))
+                        .and_modify(|existing| {
+                            existing.push_str("; ");
+                            existing.push_str(&tag);
+                        })
+                        .or_insert(tag);
+                }
+            }
+
+            // 3B. Unique 1-to-1 fallback when exactly 1 orphan deleted inode and 1 unclaimed slack entry remain
+            orphan_slots.retain(|(idx, _)| !matched_orphans.contains(idx));
+            let remaining_slacks: Vec<usize> = zero_ino_slacks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| (!s.claimed).then_some(i))
+                .collect();
+            if orphan_slots.len() == 1 && remaining_slacks.len() == 1 {
+                let (entry_idx, _) = orphan_slots[0];
+                let s_idx = remaining_slacks[0];
+                let slack = &zero_ino_slacks[s_idx];
+                let entry = &mut entries[entry_idx];
+                entry.original_path = slack.full_path.clone();
+                entry.file_name = slack.file_name.clone();
+                let tag = format!(
+                    "EXT2_SLACK_NAME_CORRELATED: restored filename '{}' via unique 1-to-1 volume directory slack match",
+                    slack.file_name
+                );
+                entry
+                    .extra_attributes
+                    .entry(String::from(ATTR_FORENSIC_NOTES))
+                    .and_modify(|existing| {
+                        existing.push_str("; ");
+                        existing.push_str(&tag);
+                    })
+                    .or_insert(tag);
+            }
         }
 
         Ok(entries)

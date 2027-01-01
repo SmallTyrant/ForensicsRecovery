@@ -734,3 +734,120 @@ fn ext4_recovers_extent_tree_direct_indirect_and_deleted_inodes_with_exact_sha25
 
     Ok(())
 }
+
+#[test]
+fn ext2_zeroed_inode_directory_slack_restores_original_filename() -> TestResult {
+    let mut ext2 = SyntheticExt4Builder::new(128);
+    let ts_2026 = 1_798_588_800u32;
+    let ts_del = 1_798_588_900u32;
+
+    // Build root directory block mimicking Linux ext2 unlink:
+    // `.` (ino 2), `..` (ino 2), `Algol.txt` (ino 12, rec_len widened over deleted `Bellatrix.txt` whose inode was zeroed to 0!),
+    // followed by `Canopus.txt` (ino 14).
+    let mut root_blk = vec![0u8; 1024];
+    // 0..12: `.`
+    root_blk[0..4].copy_from_slice(&2u32.to_le_bytes());
+    root_blk[4..6].copy_from_slice(&12u16.to_le_bytes());
+    root_blk[6] = 1;
+    root_blk[7] = 2;
+    root_blk[8] = b'.';
+    // 12..24: `..`
+    root_blk[12..16].copy_from_slice(&2u32.to_le_bytes());
+    root_blk[16..18].copy_from_slice(&12u16.to_le_bytes());
+    root_blk[18] = 2;
+    root_blk[19] = 2;
+    root_blk[20..22].copy_from_slice(b"..");
+    // 24..68: `Algol.txt` (ino 12, actual_used = 20, widened rec_len = 44 covering deleted slack at 44..68!)
+    root_blk[24..28].copy_from_slice(&12u32.to_le_bytes());
+    root_blk[28..30].copy_from_slice(&44u16.to_le_bytes());
+    root_blk[30] = 9;
+    root_blk[31] = 1;
+    root_blk[32..41].copy_from_slice(b"Algol.txt");
+    // 44..68: Deleted slack entry `Bellatrix.txt` with `s_ino == 0`, `rec_len = 24`, `name_len = 13`, `file_type = 1`
+    root_blk[44..48].copy_from_slice(&0u32.to_le_bytes());
+    root_blk[48..50].copy_from_slice(&24u16.to_le_bytes());
+    root_blk[50] = 13;
+    root_blk[51] = 1;
+    root_blk[52..65].copy_from_slice(b"Bellatrix.txt");
+    // 68..1024: `Canopus.txt` (ino 14)
+    root_blk[68..72].copy_from_slice(&14u32.to_le_bytes());
+    root_blk[72..74].copy_from_slice(&(1024u16 - 68).to_le_bytes());
+    root_blk[74] = 11;
+    root_blk[75] = 1;
+    root_blk[76..87].copy_from_slice(b"Canopus.txt");
+
+    ext2.write_block(20, &root_blk);
+    let mut root_ptrs = [0u32; 12];
+    root_ptrs[0] = 20;
+    ext2.stamp_inode(
+        2,
+        0x41ED,
+        2,
+        1024,
+        ts_2026,
+        0,
+        false,
+        &SyntheticExt4Builder::build_direct_indirect_iblock(&root_ptrs, 0),
+    );
+
+    // Active inode 12 (`Algol.txt`) & active inode 14 (`Canopus.txt`)
+    let mut p12 = [0u32; 12];
+    p12[0] = 21;
+    ext2.write_block(21, b"ALGOL_CONTENT");
+    ext2.stamp_inode(
+        12,
+        0x81A4,
+        1,
+        13,
+        ts_2026,
+        0,
+        false,
+        &SyntheticExt4Builder::build_direct_indirect_iblock(&p12, 0),
+    );
+
+    let mut p14 = [0u32; 12];
+    p14[0] = 23;
+    ext2.write_block(23, b"CANOPUS_CONTENT");
+    ext2.stamp_inode(
+        14,
+        0x81A4,
+        1,
+        15,
+        ts_2026,
+        0,
+        false,
+        &SyntheticExt4Builder::build_direct_indirect_iblock(&p14, 0),
+    );
+
+    // Orphan deleted inode 13 (`dtime != 0, links = 0`) bracketed between 12 and 14 -> MUST restore as `Bellatrix.txt`!
+    let mut p13 = [0u32; 12];
+    p13[0] = 22;
+    ext2.write_block(22, b"BELLATRIX_DELETED_PAYLOAD");
+    ext2.stamp_inode(
+        13,
+        0x81A4,
+        0,
+        25,
+        ts_2026,
+        ts_del,
+        false,
+        &SyntheticExt4Builder::build_direct_indirect_iblock(&p13, 0),
+    );
+
+    let dev = MemoryBlockDevice::new("ext2-slack-test", 512, ext2.data)?;
+    let adapter = Ext4Adapter::new();
+    let entries = adapter.scan_entries(&dev)?;
+
+    let del = entries
+        .iter()
+        .find(|e| e.is_deleted)
+        .ok_or("expected deleted ext2 inode #13")?;
+    assert_eq!(del.file_name, "Bellatrix.txt");
+    assert_eq!(del.original_path, "/Bellatrix.txt");
+    assert!(del
+        .extra_attributes
+        .get("forensic_notes")
+        .is_some_and(|n| n.contains("EXT2_SLACK_NAME_CORRELATED")));
+
+    Ok(())
+}
