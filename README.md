@@ -12,7 +12,7 @@
 
 - **언어 / 라이선스:** Rust (Cargo Workspace), MIT OR Apache-2.0 듀얼 라이선스 (용량 제한·유료 결제 없음)
 - **실행 파일:** `forensic-gui.exe` (네이티브 데스크톱 GUI), `forensic-cli.exe` (CLI)
-- **문서 기준 버전:** `v0.2.6`
+- **문서 기준 버전:** `v0.2.7`
 
 ---
 
