@@ -25,3 +25,7 @@ agent.md
 *.audit.jsonl
 *.manifest.json
 *.sqlite
+
+#site
+/site.zip
+/ci-fix.patch
