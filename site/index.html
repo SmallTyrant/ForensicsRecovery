@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ForensicsRecovery — 무료 오픈소스 데이터 복구</title>
+<meta name="description" content="삭제한 파일과 포맷된 USB·SD카드의 데이터를 복구하는 무료 오픈소스 도구">
+<link rel="icon" href="favicon.ico">
+<style>
+:root{--bg:#fff;--soft:#f5f7fb;--text:#121a2b;--muted:#5b6579;--line:#e4e8f0;--blue:#2456d6;--mint:#7ee2a8;--r:16px}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1220;--soft:#141b2d;--text:#eaf0ff;--muted:#a2adc4;--line:#253049;--blue:#4a7cf0}}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth;scroll-padding-top:80px}
+body{background:var(--bg);color:var(--text);font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Pretendard,"Apple SD Gothic Neo","Malgun Gothic","Hiragino Sans","Yu Gothic UI",sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+html[lang=ja] body{word-break:normal}
+a{color:inherit;text-decoration:none}
+.wrap{max-width:1040px;margin:0 auto;padding:0 24px}
+header{position:sticky;top:0;z-index:9;background:var(--bg);border-bottom:1px solid var(--line)}
+.bar{display:flex;align-items:center;gap:24px;min-height:64px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700}
+.brand img{width:32px;height:32px}
+nav{display:flex;gap:24px;margin-left:auto;color:var(--muted);font-size:15px}
+nav a:hover{color:var(--text)}
+.lang select{font:inherit;font-size:14px;color:var(--text);background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:6px 8px;cursor:pointer}
+.hero{text-align:center;padding-top:96px;padding-bottom:80px}
+.hero img{width:104px;height:104px;margin-bottom:28px}
+.badge{display:inline-block;font-size:14px;font-weight:600;color:var(--blue);background:var(--soft);border:1px solid var(--line);border-radius:99px;padding:4px 14px;margin-bottom:18px}
+h1{font-size:clamp(32px,6vw,56px);line-height:1.22;letter-spacing:-.02em;white-space:pre-line}
+.lead{max-width:600px;margin:20px auto 32px;color:var(--muted);font-size:18px}
+.actions{display:flex;justify-content:center;gap:12px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:0 24px;border-radius:12px;border:1px solid var(--line);font-weight:600}
+.btn.primary{background:var(--blue);border-color:var(--blue);color:#fff}
+.btn:hover{filter:brightness(1.08)}
+.btn svg{width:18px;height:18px;fill:currentColor}
+.sub{margin-top:16px;font-size:14px;color:var(--muted)}
+section{padding:72px 0}
+.alt{background:var(--soft)}
+h2{font-size:clamp(24px,4vw,32px);line-height:1.3;margin-bottom:32px;text-align:center}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.card{background:var(--bg);border:1px solid var(--line);border-radius:var(--r);padding:24px}
+.card h3{font-size:18px;margin-bottom:6px}
+.card p{color:var(--muted);font-size:15px}
+.card h3::before{content:"";display:block;width:28px;height:4px;border-radius:4px;background:var(--mint);margin-bottom:16px}
+.formats{text-align:center;color:var(--muted);margin-top:32px;font-size:15px}
+.tabs{display:flex;justify-content:center;gap:8px;margin-bottom:20px}
+.tabs button{font:inherit;font-weight:600;color:var(--muted);background:none;border:1px solid var(--line);border-radius:99px;padding:8px 20px;cursor:pointer}
+.tabs button[aria-selected=true]{background:var(--blue);border-color:var(--blue);color:#fff}
+.panel{max-width:720px;margin:0 auto}
+.panel>p{color:var(--muted);margin-bottom:16px}
+.panel ol{padding-left:20px;margin-bottom:24px}
+.panel li{margin-bottom:8px}
+.notes{max-width:720px;margin:0 auto;padding-left:20px;color:var(--muted)}
+.notes li{margin-bottom:10px}
+footer{border-top:1px solid var(--line);padding:32px 0;font-size:14px;color:var(--muted);text-align:center}
+footer a{text-decoration:underline}
+@media (max-width:760px){
+ .bar{flex-wrap:wrap;gap:0 12px;padding-top:12px}
+ .lang{margin-left:auto}
+ nav{order:3;width:100%;margin:0;justify-content:space-around;padding:8px 0}
+ html{scroll-padding-top:112px}
+ .hero{padding-top:56px;padding-bottom:48px}
+ section{padding:48px 0}
+ .grid{grid-template-columns:1fr}
+ .actions .btn{width:100%}
+}
+</style>
+</head>
+<body>
+<header>
+ <div class="wrap bar">
+  <a class="brand" href="#top"><img src="logo.png" alt="">ForensicsRecovery</a>
+  <nav>
+   <a href="#features" data-i="navFeatures"></a>
+   <a href="#docs" data-i="navDocs"></a>
+   <a href="https://github.com/SmallTyrant/ForensicsRecovery">GitHub</a>
+  </nav>
+  <div class="lang">
+   <select id="lang" aria-label="Language">
+    <option value="ko">한국어</option>
+    <option value="en">English</option>
+    <option value="ja">日本語</option>
+   </select>
+  </div>
+ </div>
+</header>
+
+<main id="top">
+ <div class="wrap hero">
+  <img src="logo.png" alt="ForensicsRecovery logo">
+  <div><span class="badge" data-i="badge"></span></div>
+  <h1 data-i="h1"></h1>
+  <p class="lead" data-i="lead"></p>
+  <div class="actions">
+   <a class="btn primary" href="https://github.com/SmallTyrant/ForensicsRecovery/releases">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3h2v10l3.5-3.5 1.4 1.4L12 16.8l-5.9-5.9 1.4-1.4L11 13zM4 19h16v2H4z"/></svg><span data-i="download"></span></a>
+   <a class="btn" href="https://github.com/SmallTyrant/ForensicsRecovery">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.6 0 0 3.6 0 8c0 3.5 2.3 6.5 5.5 7.6.4.1.5-.2.5-.4v-1.4c-2.2.5-2.7-1-2.7-1-.4-.9-.9-1.2-.9-1.2-.7-.5.1-.5.1-.5.8.1 1.2.8 1.2.8.7 1.2 1.9.9 2.3.7.1-.5.3-.9.5-1.1-1.8-.2-3.6-.9-3.6-4 0-.9.3-1.6.8-2.1-.1-.2-.4-1 .1-2.1 0 0 .7-.2 2.2.8a7.5 7.5 0 0 1 4 0c1.5-1 2.2-.8 2.2-.8.4 1.1.2 1.9.1 2.1.5.6.8 1.3.8 2.1 0 3.1-1.9 3.7-3.6 3.9.3.3.5.7.5 1.5v2.2c0 .2.1.5.5.4A8 8 0 0 0 16 8c0-4.4-3.6-8-8-8z"/></svg><span data-i="github"></span></a>
+  </div>
+  <p class="sub" data-i="dlNote"></p>
+ </div>
+
+ <section id="features" class="alt">
+  <div class="wrap">
+   <h2 data-i="featTitle"></h2>
+   <div class="grid">
+    <div class="card"><h3 data-i="f1t"></h3><p data-i="f1d"></p></div>
+    <div class="card"><h3 data-i="f2t"></h3><p data-i="f2d"></p></div>
+    <div class="card"><h3 data-i="f3t"></h3><p data-i="f3d"></p></div>
+    <div class="card"><h3 data-i="f4t"></h3><p data-i="f4d"></p></div>
+    <div class="card"><h3 data-i="f5t"></h3><p data-i="f5d"></p></div>
+    <div class="card"><h3 data-i="f6t"></h3><p data-i="f6d"></p></div>
+   </div>
+   <p class="formats">NTFS · FAT32 · exFAT · ext2/3/4 &nbsp;|&nbsp; JPEG · PNG · HEIC · HWP · PDF · DOCX · XLSX · PPTX · ZIP · 7z · MP4 · MOV</p>
+  </div>
+ </section>
+
+ <section id="docs">
+  <div class="wrap">
+   <h2 data-i="docsTitle"></h2>
+   <div class="tabs" role="tablist">
+    <button role="tab" id="tab-basic" aria-controls="panel-basic" aria-selected="true" data-i="tabBasic"></button>
+    <button role="tab" id="tab-forensic" aria-controls="panel-forensic" aria-selected="false" data-i="tabForensic"></button>
+   </div>
+   <div class="panel" role="tabpanel" id="panel-basic" aria-labelledby="tab-basic">
+    <p data-i="bDesc"></p>
+    <ol><li data-i="b1"></li><li data-i="b2"></li><li data-i="b3"></li><li data-i="b4"></li></ol>
+    <a class="btn" id="doc-basic" data-i="bLink"></a>
+   </div>
+   <div class="panel" role="tabpanel" id="panel-forensic" aria-labelledby="tab-forensic" hidden>
+    <p data-i="fDesc"></p>
+    <ol><li data-i="s1"></li><li data-i="s2"></li><li data-i="s3"></li><li data-i="s4"></li></ol>
+    <a class="btn" id="doc-forensic" data-i="fLink"></a>
+   </div>
+  </div>
+ </section>
+
+ <section class="alt">
+  <div class="wrap">
+   <h2 data-i="noteTitle"></h2>
+   <ul class="notes"><li data-i="n1"></li><li data-i="n2"></li><li data-i="n3"></li><li data-i="n4"></li></ul>
+  </div>
+ </section>
+</main>
+
+<footer>
+ <div class="wrap">ForensicsRecovery · <a href="https://github.com/SmallTyrant/ForensicsRecovery/blob/main/LICENSE-MIT">MIT</a> OR <a href="https://github.com/SmallTyrant/ForensicsRecovery/blob/main/LICENSE-APACHE">Apache-2.0</a></div>
+</footer>
+
+<script>
+const T={
+ko:{
+title:"ForensicsRecovery — 무료 오픈소스 데이터 복구",desc:"삭제한 파일과 포맷된 USB·SD카드의 데이터를 복구하는 무료 오픈소스 도구",
+navFeatures:"기능",navDocs:"문서",badge:"무료 · 오픈소스",h1:"지워진 데이터,\n다시 찾으세요",
+lead:"실수로 삭제한 사진과 문서, 포맷된 USB와 SD카드까지. 결제도 용량 제한도 없이 복구합니다.",
+download:"무료 다운로드",github:"GitHub에서 보기",dlNote:"GitHub Releases에서 배포합니다. Windows는 forensic-gui.exe를 받으세요.",
+featTitle:"필요한 기능만, 깔끔하게",
+f1t:"완전 무료",f1d:"유료 결제나 복구 용량 제한이 없습니다.",
+f2t:"오픈소스",f2d:"Rust로 작성한 소스 코드를 누구나 확인할 수 있습니다.",
+f3t:"원본 읽기 전용",f3d:"원본에는 쓰지 않고, 복구 파일은 다른 드라이브에 저장합니다.",
+f4t:"미리보고 선택 복구",f4d:"복구 가능성 표시와 미리보기를 확인한 뒤 필요한 파일만 고릅니다.",
+f5t:"포렌식 복구",f5d:"디스크 이미지를 만들고 비할당 영역까지 카빙합니다.",
+f6t:"무결성 검증",f6d:"SHA-256 해시 체인과 Ed25519 서명으로 결과의 변조를 확인합니다.",
+docsTitle:"복구 가이드",tabBasic:"일반 복구",tabForensic:"포렌식 복구",
+bDesc:"드라이브는 정상으로 열리는데 파일만 지워졌을 때 사용합니다.",
+b1:"파일 복구 → 일반 복구 모드를 선택합니다.",b2:"파일을 잃어버린 드라이브를 스캔합니다.",b3:"신호등과 미리보기로 상태를 확인하고 파일을 선택합니다.",b4:"반드시 다른 드라이브에 저장합니다.",
+bLink:"일반 복구 전체 가이드",
+fDesc:"포맷 요청 창이 뜨거나, 파티션이 손상됐거나, 실수로 포맷했을 때 사용합니다.",
+s1:"저장장치 목록에서 손상된 디스크를 이미징 원본으로 선택합니다.",s2:"다른 정상 드라이브에 .dd 사본을 만듭니다.",s3:"파일 복구 → 포렌식 복구 모드에서 사본을 선택합니다.",s4:"카빙 옵션을 확인하고 복구를 시작합니다.",
+fLink:"포렌식 복구 전체 가이드",
+noteTitle:"복구 전에 확인하세요",
+n1:"파일을 잃어버린 드라이브에는 아무것도 새로 저장하거나 설치하지 마세요.",
+n2:"SSD에서 TRIM으로 지워진 데이터는 어떤 소프트웨어로도 복구할 수 없습니다.",
+n3:"디스크에서 딸깍거리는 소리가 나면 전원을 끄고 전문 업체에 맡기세요.",
+n4:"NIST 공식 인증 도구가 아닙니다. 증거 목적이라면 쓰기 방지기를 사용하고, 일반 복구 모드 결과는 증거로 쓰지 마세요.",
+basic:"docs/USER_GUIDE.md#상황-a-실수로-지운-파일-복구하기-일반-복구-모드",
+forensic:"docs/USER_GUIDE.md#상황-b-포맷-팝업이-뜨거나-고장-난-usbsd-복구하기"
+},
+en:{
+title:"ForensicsRecovery — Free, open-source data recovery",desc:"A free, open-source tool to recover deleted files and data from formatted USB drives and SD cards",
+navFeatures:"Features",navDocs:"Docs",badge:"Free · Open source",h1:"Get your lost\ndata back",
+lead:"Deleted photos and documents, formatted USB drives and SD cards. Recover them with no payment and no size limit.",
+download:"Free download",github:"View on GitHub",dlNote:"Distributed through GitHub Releases. On Windows, get forensic-gui.exe.",
+featTitle:"What you need, nothing more",
+f1t:"Completely free",f1d:"No paid tier and no cap on how much you recover.",
+f2t:"Open source",f2d:"Written in Rust, with source code anyone can inspect.",
+f3t:"Read-only source",f3d:"Nothing is written to the source. Recovered files go to another drive.",
+f4t:"Preview, then pick",f4d:"Check the survival indicator and preview, then restore only what you need.",
+f5t:"Forensic recovery",f5d:"Image the disk and carve files from unallocated space.",
+f6t:"Integrity check",f6d:"A SHA-256 hash chain and Ed25519 signature reveal tampering.",
+docsTitle:"Recovery guides",tabBasic:"Standard",tabForensic:"Forensic",
+bDesc:"Use this when the drive opens normally but files were deleted.",
+b1:"Choose File Recovery → Standard Recovery Mode.",b2:"Scan the drive that lost the files.",b3:"Check the indicator and preview, then select files.",b4:"Save to a different drive.",
+bLink:"Full standard recovery guide",
+fDesc:"Use this when Windows asks to format, the partition is damaged, or the drive was formatted.",
+s1:"In Storage Devices, select the damaged disk as the imaging source.",s2:"Create a .dd copy on another healthy drive.",s3:"Open File Recovery → Forensic Recovery Mode and select the copy.",s4:"Check the carving options and start recovery.",
+fLink:"Full forensic recovery guide",
+noteTitle:"Before you start",
+n1:"Do not save or install anything on the drive that lost the files.",
+n2:"Data erased by SSD TRIM cannot be recovered by any software.",
+n3:"If a disk is clicking, power it off and go to a professional recovery service.",
+n4:"This is not a NIST-certified tool. For evidence, use a write blocker and never rely on Standard Recovery Mode output.",
+basic:"docs/USER_GUIDE.en.md#3-gui-usage-forensic-guiexe",
+forensic:"docs/USER_GUIDE.en.md#3-gui-usage-forensic-guiexe"
+},
+ja:{
+title:"ForensicsRecovery — 無料のオープンソースデータ復元",desc:"削除したファイルやフォーマットしたUSB・SDカードのデータを復元する無料のオープンソースツール",
+navFeatures:"機能",navDocs:"ドキュメント",badge:"無料・オープンソース",h1:"消えたデータを、\nもう一度。",
+lead:"誤って削除した写真や書類、フォーマットしたUSBやSDカードも。課金も容量制限もなく復元できます。",
+download:"無料ダウンロード",github:"GitHubで見る",dlNote:"GitHub Releasesで配布しています。Windowsは forensic-gui.exe を入手してください。",
+featTitle:"必要な機能を、すっきりと",
+f1t:"完全無料",f1d:"有料プランも復元容量の制限もありません。",
+f2t:"オープンソース",f2d:"Rustで書かれたソースコードは誰でも確認できます。",
+f3t:"元データは読み取り専用",f3d:"元のドライブには書き込まず、復元ファイルは別のドライブに保存します。",
+f4t:"プレビューして選択",f4d:"生存予測とプレビューを確認し、必要なファイルだけを復元します。",
+f5t:"フォレンジック復元",f5d:"ディスクイメージを作成し、未割り当て領域もカービングします。",
+f6t:"完全性検証",f6d:"SHA-256ハッシュチェーンとEd25519署名で改ざんを確認します。",
+docsTitle:"復元ガイド",tabBasic:"通常復元",tabForensic:"フォレンジック復元",
+bDesc:"ドライブは正常に開けるのに、ファイルだけ消えた場合に使います。",
+b1:"ファイル復元 → 通常復元モードを選びます。",b2:"ファイルを失ったドライブをスキャンします。",b3:"生存予測とプレビューを確認してファイルを選びます。",b4:"必ず別のドライブに保存します。",
+bLink:"通常復元の詳しいガイド",
+fDesc:"フォーマットを求められる、パーティションが破損した、誤ってフォーマットした場合に使います。",
+s1:"ストレージ一覧で破損したディスクをイメージング元に選びます。",s2:"別の正常なドライブに .dd コピーを作成します。",s3:"ファイル復元 → フォレンジック復元モードでコピーを選びます。",s4:"カービングの設定を確認して復元を開始します。",
+fLink:"フォレンジック復元の詳しいガイド",
+noteTitle:"復元の前にご確認ください",
+n1:"ファイルを失ったドライブには、何も保存・インストールしないでください。",
+n2:"SSDのTRIMで消去されたデータは、どのソフトでも復元できません。",
+n3:"ディスクから異音がする場合は電源を切り、専門業者に依頼してください。",
+n4:"NIST認証ツールではありません。証拠目的ではライトブロッカーを使い、通常復元モードの結果は証拠にしないでください。",
+basic:"docs/USER_GUIDE.ja.md#3-gui-の使い方forensic-guiexe",
+forensic:"docs/USER_GUIDE.ja.md#3-gui-の使い方forensic-guiexe"
+}};
+const REPO="https://github.com/SmallTyrant/ForensicsRecovery/blob/main/";
+const select=document.getElementById("lang");
+function setLang(l){
+ const t=T[l];
+ document.documentElement.lang=l;
+ document.title=t.title;
+ document.querySelector('meta[name=description]').content=t.desc;
+ document.querySelectorAll("[data-i]").forEach(e=>e.textContent=t[e.dataset.i]);
+ document.getElementById("doc-basic").href=REPO+encodeURI(t.basic).replace(/%23/,"#");
+ document.getElementById("doc-forensic").href=REPO+encodeURI(t.forensic).replace(/%23/,"#");
+ select.value=l;
+}
+let saved=new URLSearchParams(location.search).get("lang");
+try{saved=saved||localStorage.getItem("lang")}catch(e){}
+const nav=(navigator.language||"").slice(0,2);
+setLang(T[saved]?saved:T[nav]?nav:"en");
+select.addEventListener("change",()=>{setLang(select.value);try{localStorage.setItem("lang",select.value)}catch(e){}});
+const tabs=[...document.querySelectorAll("[role=tab]")];
+tabs.forEach(b=>b.addEventListener("click",()=>tabs.forEach(x=>{
+ x.setAttribute("aria-selected",x===b);
+ document.getElementById(x.getAttribute("aria-controls")).hidden=x!==b;
+})));
+</script>
+</body>
+</html>
