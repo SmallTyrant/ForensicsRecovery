@@ -1,0 +1,538 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ForensicsRecovery — Step-by-Step Recovery Guide | 초보자 따라하기 복구 가이드 | 初心者向け復元ガイド</title>
+<meta name="description" content="Step-by-step beginner guide for recovering deleted files, formatted USB drives, and damaged SD cards with ForensicsRecovery. 초보자용 무료 파일 복구 따라하기 가이드. 初心者向け無料ファイル復元ステップガイド。">
+<link rel="canonical" href="https://smalltyrant.github.io/ForensicsRecovery/guide.html">
+<meta property="og:type" content="article">
+<meta property="og:url" content="https://smalltyrant.github.io/ForensicsRecovery/guide.html">
+<meta property="og:title" content="ForensicsRecovery — Step-by-Step Recovery Guide | 초보자 복구 가이드">
+<meta property="og:description" content="Follow simple click-by-click steps to recover deleted files or damaged USB & SD cards safely.">
+<meta property="og:image" content="https://smalltyrant.github.io/ForensicsRecovery/logo.png">
+<link rel="icon" href="favicon.ico">
+<style>
+:root{
+ --bg:#ffffff;--soft:#f5f7fb;--card:#ffffff;--text:#111827;--muted:#556075;--line:#e2e8f0;
+ --blue:#2456d6;--blue-bg:#eff6ff;--blue-line:#bfdbfe;
+ --green:#15803d;--green-bg:#dcfce7;--green-line:#86efac;
+ --amber:#b45309;--amber-bg:#fef3c7;--amber-line:#fcd34d;
+ --red:#b91c1c;--red-bg:#fee2e2;--red-line:#fca5a5;
+ --r:16px;
+}
+@media (prefers-color-scheme:dark){
+ :root{
+  --bg:#0b101d;--soft:#121a2d;--card:#151f35;--text:#eef2ff;--muted:#9da9c2;--line:#26324d;
+  --blue:#5b8bf7;--blue-bg:#172544;--blue-line:#2d4a8a;
+  --green:#4ade80;--green-bg:#102b1f;--green-line:#1f5c3d;
+  --amber:#fbbf24;--amber-bg:#2e220d;--amber-line:#785413;
+  --red:#f87171;--red-bg:#311419;--red-line:#7f2731;
+ }
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth;scroll-padding-top:126px}
+body{background:var(--bg);color:var(--text);font:16px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI",Pretendard,"Apple SD Gothic Neo","Malgun Gothic","Hiragino Sans","Yu Gothic UI",sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+html[lang=ja] body{word-break:normal}
+a{color:inherit;text-decoration:none}
+.wrap{max-width:940px;margin:0 auto;padding:0 24px}
+header{position:sticky;top:0;z-index:20;background:var(--bg);border-bottom:1px solid var(--line)}
+.bar{display:flex;align-items:center;gap:18px;min-height:64px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:16px}
+.brand img{width:30px;height:30px}
+nav{display:flex;gap:18px;margin-left:auto;color:var(--muted);font-size:14.5px;align-items:center}
+nav a:hover{color:var(--text)}
+.lang select{font:inherit;font-size:14px;color:var(--text);background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:6px 10px;cursor:pointer}
+.jumpbar{background:var(--soft);border-bottom:1px solid var(--line);padding:10px 0}
+.jumps{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none}
+.jumps::-webkit-scrollbar{display:none}
+.pill{white-space:nowrap;font-size:13.5px;font-weight:600;padding:6px 14px;border-radius:99px;background:var(--card);border:1px solid var(--line);color:var(--muted)}
+.pill:hover{border-color:var(--blue);color:var(--blue)}
+.hero{padding:48px 0 36px}
+.kicker{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:700;color:var(--blue);background:var(--blue-bg);border:1px solid var(--blue-line);border-radius:99px;padding:4px 14px;margin-bottom:14px}
+h1{font-size:clamp(28px,4.6vw,42px);line-height:1.25;letter-spacing:-.02em;margin-bottom:12px}
+.lead{color:var(--muted);font-size:17px;max-width:740px}
+.hero-actions{display:flex;gap:12px;flex-wrap:wrap;margin-top:22px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 20px;border-radius:11px;border:1px solid var(--line);background:var(--card);font-weight:600;font-size:15px}
+.btn.primary{background:var(--blue);border-color:var(--blue);color:#fff}
+.btn:hover{filter:brightness(1.07)}
+section{padding:36px 0;border-top:1px solid var(--line)}
+.sec-tag{display:inline-block;font-size:12.5px;font-weight:700;letter-spacing:.03em;text-transform:uppercase;padding:3px 11px;border-radius:99px;margin-bottom:10px}
+.tag-red{background:var(--red-bg);color:var(--red);border:1px solid var(--red-line)}
+.tag-blue{background:var(--blue-bg);color:var(--blue);border:1px solid var(--blue-line)}
+.tag-green{background:var(--green-bg);color:var(--green);border:1px solid var(--green-line)}
+.tag-amber{background:var(--amber-bg);color:var(--amber);border:1px solid var(--amber-line)}
+h2{font-size:clamp(22px,3.4vw,28px);line-height:1.32;margin-bottom:10px}
+.sec-sub{color:var(--muted);margin-bottom:22px;font-size:15.5px}
+.stop-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.stop-card{background:var(--red-bg);border:1px solid var(--red-line);border-radius:var(--r);padding:20px}
+.stop-num{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:50%;background:var(--red);color:#fff;font-weight:700;font-size:14px;margin-bottom:10px}
+.stop-card h3{font-size:16.5px;margin-bottom:6px;color:var(--red)}
+.stop-card p{font-size:14.5px;color:var(--text)}
+.steps{display:flex;flex-direction:column;gap:14px}
+.step{display:grid;grid-template-columns:42px 1fr;gap:16px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:20px 22px;align-items:start}
+.num{width:40px;height:40px;border-radius:12px;background:var(--blue-bg);border:1px solid var(--blue-line);color:var(--blue);font-weight:800;font-size:17px;display:flex;align-items:center;justify-content:center}
+.step h3{font-size:17px;margin-bottom:4px}
+.step p{color:var(--muted);font-size:15px}
+.callout{margin-top:12px;padding:13px 16px;border-radius:12px;font-size:14.5px}
+.callout.blue{background:var(--blue-bg);border:1px solid var(--blue-line)}
+.callout.amber{background:var(--amber-bg);border:1px solid var(--amber-line)}
+.callout.green{background:var(--green-bg);border:1px solid var(--green-line)}
+.callout strong{display:block;margin-bottom:3px}
+.chooser{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.choice{display:flex;flex-direction:column;justify-content:space-between;background:var(--soft);border:1.5px solid var(--line);border-radius:var(--r);padding:22px;transition:border-color .15s,transform .15s}
+.choice:hover{border-color:var(--blue);transform:translateY(-2px)}
+.choice h3{font-size:17.5px;margin:8px 0 8px}
+.choice p{color:var(--muted);font-size:14.5px;margin-bottom:16px}
+.choice .go{font-weight:700;font-size:14.5px;color:var(--blue)}
+.badges{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.b-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:99px;font-size:13.5px;font-weight:700}
+.b-green{background:var(--green-bg);color:var(--green);border:1px solid var(--green-line)}
+.b-amber{background:var(--amber-bg);color:var(--amber);border:1px solid var(--amber-line)}
+.b-red{background:var(--red-bg);color:var(--red);border:1px solid var(--red-line)}
+.subhead{font-size:18px;font-weight:700;margin:22px 0 12px;padding-left:12px;border-left:4px solid var(--blue)}
+.faq{display:flex;flex-direction:column;gap:12px}
+details{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 20px}
+summary{font-weight:700;font-size:16px;cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;gap:12px}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"+";font-size:20px;color:var(--blue);font-weight:700}
+details[open] summary::after{content:"−"}
+details p{margin-top:10px;color:var(--muted);font-size:15px}
+footer{border-top:1px solid var(--line);padding:32px 0;margin-top:24px;font-size:14px;color:var(--muted);text-align:center}
+footer a{text-decoration:underline}
+@media (max-width:780px){
+ .bar{flex-wrap:wrap;gap:8px 12px;padding:10px 0}
+ .lang{margin-left:auto}
+ nav{order:3;width:100%;margin:0;justify-content:space-between}
+ html{scroll-padding-top:156px}
+ .stop-grid,.chooser{grid-template-columns:1fr}
+ .step{grid-template-columns:1fr;gap:10px}
+}
+</style>
+</head>
+<body>
+<header>
+ <div class="wrap bar">
+  <a class="brand" id="home-link" href="index.html"><img src="logo.png" alt="">ForensicsRecovery</a>
+  <nav>
+   <a id="nav-home" href="index.html" data-i="navHome">홈으로</a>
+   <a href="https://github.com/SmallTyrant/ForensicsRecovery/releases" data-i="navDownload">다운로드</a>
+   <a href="https://github.com/SmallTyrant/ForensicsRecovery">GitHub</a>
+  </nav>
+  <div class="lang">
+   <select id="lang" aria-label="Language">
+    <option value="ko">한국어</option>
+    <option value="en">English</option>
+    <option value="ja">日本語</option>
+   </select>
+  </div>
+ </div>
+ <div class="jumpbar">
+  <div class="wrap jumps">
+   <a class="pill" href="#stop" data-i="jStop">0. 복구 전 필수 주의</a>
+   <a class="pill" href="#start" data-i="jStart">1. 다운로드·실행</a>
+   <a class="pill" href="#choose" data-i="jChoose">2. 내 상황 고르기</a>
+   <a class="pill" href="#case-a" data-i="jCaseA">상황 A: 삭제 파일</a>
+   <a class="pill" href="#case-b" data-i="jCaseB">상황 B: 포맷·고장 USB</a>
+   <a class="pill" href="#case-c" data-i="jCaseC">상황 C: 전체 강제 복구</a>
+   <a class="pill" href="#faq" data-i="jFaq">자주 묻는 질문</a>
+  </div>
+ </div>
+</header>
+
+<main class="wrap">
+ <div class="hero">
+  <span class="kicker" data-i="kicker">v0.2.8 · 초보자용 클릭 따라하기 가이드</span>
+  <h1 data-i="title">명령어 몰라도 괜찮습니다.
+순서대로 클릭만 하세요.</h1>
+  <p class="lead" data-i="lead">실수로 지운 사진·문서부터 "포맷해야 합니다"가 뜨는 고장 난 USB·SD카드까지, 원본을 해치지 않고 안전하게 되살리는 가장 쉬운 순서입니다.</p>
+  <div class="hero-actions">
+   <a class="btn primary" href="https://github.com/SmallTyrant/ForensicsRecovery/releases" data-i="btnDl">⬇ forensic-gui.exe 무료 다운로드</a>
+   <a class="btn" href="#choose" data-i="btnPick">내 상황에 맞는 복구법 바로 찾기 →</a>
+  </div>
+ </div>
+
+ <section id="stop">
+  <span class="sec-tag tag-red" data-i="s0Tag">0단계 · 가장 중요</span>
+  <h2 data-i="s0Title">복구하기 전에 이 3가지만 먼저 멈추세요</h2>
+  <p class="sec-sub" data-i="s0Sub">급한 마음에 잘못 누른 버튼 하나가 살아 있던 데이터를 영구 삭제할 수 있습니다.</p>
+  <div class="stop-grid">
+   <div class="stop-card">
+    <div class="stop-num">1</div>
+    <h3 data-i="w1t">"포맷해야 합니다"는 무조건 취소</h3>
+    <p data-i="w1d">USB·SD카드를 꽂았을 때 뜨는 포맷·초기화 창에서 확인을 누르면 파일 목차가 덮어씌워집니다. 반드시 [취소]를 누르세요.</p>
+   </div>
+   <div class="stop-card">
+    <div class="stop-num">2</div>
+    <h3 data-i="w2t">잃어버린 드라이브에 저장 금지</h3>
+    <p data-i="w2d">파일이 지워진 드라이브에는 이 프로그램조차 내려받지 마세요. 복구 파일을 담을 다른 USB·외장하드·D 드라이브를 준비하세요.</p>
+   </div>
+   <div class="stop-card">
+    <div class="stop-num">3</div>
+    <h3 data-i="w3t">딸깍·긁히는 소리가 나면 전원 끄기</h3>
+    <p data-i="w3d">하드디스크에서 물리적인 소음이 나면 부품 손상입니다. 프로그램을 돌리지 말고 즉시 분리해 전문 업체에 맡기세요.</p>
+   </div>
+  </div>
+ </section>
+
+ <section id="start">
+  <span class="sec-tag tag-blue" data-i="s1Tag">1단계 · 30초 준비</span>
+  <h2 data-i="s1Title">프로그램 다운로드 및 관리자 권한 실행</h2>
+  <p class="sec-sub" data-i="s1Sub">설치 과정 없이 실행 파일 하나로 바로 작동합니다.</p>
+  <div class="steps">
+   <div class="step">
+    <div class="num">1</div>
+    <div>
+     <h3 data-i="st1t">정상 드라이브에 forensic-gui.exe 다운로드</h3>
+     <p data-i="st1d">GitHub Releases 페이지에서 forensic-gui.exe를 내려받습니다. 반드시 파일을 잃어버린 드라이브가 아닌 정상 드라이브(바탕화면, D: 등)에 받으세요.</p>
+    </div>
+   </div>
+   <div class="step">
+    <div class="num">2</div>
+    <div>
+     <h3 data-i="st2t">마우스 우클릭 → [관리자 권한으로 실행]</h3>
+     <p data-i="st2d">그냥 더블클릭하면 휴지통 파일만 보입니다. 휴지통을 비웠거나 USB·외장하드를 복구할 때는 반드시 관리자 권한으로 켜야 합니다.</p>
+     <div class="callout blue">
+      <strong data-i="smartT">💡 파란색 "Windows의 PC 보호" 창이 뜬다면?</strong>
+      <span data-i="smartD">무료 오픈소스 프로그램이라 뜨는 기본 안내입니다. 창 안의 [추가 정보] 글자를 누른 뒤 아래에 나타나는 [실행] 버튼을 누르면 바로 열립니다.</span>
+     </div>
+    </div>
+   </div>
+   <div class="step">
+    <div class="num">3</div>
+    <div>
+     <h3 data-i="st3t">언어 변경과 [?] 도움말 버튼</h3>
+     <p data-i="st3d">상단 오른쪽 [⚙ 설정]에서 한국어 / English / 日本語를 즉시 바꿀 수 있으며, 모든 버튼 옆의 [?]를 누르면 기능과 주의사항을 알려줍니다.</p>
+    </div>
+   </div>
+  </div>
+ </section>
+
+ <section id="choose">
+  <span class="sec-tag tag-green" data-i="s2Tag">2단계 · 상황 선택</span>
+  <h2 data-i="s2Title">지금 어떤 상황이신가요?</h2>
+  <p class="sec-sub" data-i="s2Sub">아래 3가지 카드 중 내 상황과 가장 가까운 카드를 클릭하세요.</p>
+  <div class="chooser">
+   <a class="choice" href="#case-a">
+    <div>
+     <span class="sec-tag tag-green" data-i="cATag">상황 A · 가장 빠름</span>
+     <h3 data-i="cATitle">실수로 파일을 지웠어요</h3>
+     <p data-i="cADesc">드라이브는 평소처럼 잘 열리는데 사진·문서를 삭제했거나 휴지통을 비운 경우</p>
+    </div>
+    <span class="go" data-i="cAGo">일반 복구 모드 따라하기 →</span>
+   </a>
+   <a class="choice" href="#case-b">
+    <div>
+     <span class="sec-tag tag-blue" data-i="cBTag">상황 B · 안전 사본 복구</span>
+     <h3 data-i="cBTitle">포맷 창이 뜨거나 포맷했어요</h3>
+     <p data-i="cBDesc">USB·SD카드가 안 열리고 "포맷해야 합니다"가 뜨거나 실수로 포맷해 버린 경우</p>
+    </div>
+    <span class="go" data-i="cBGo">포렌식 안전 복구 따라하기 →</span>
+   </a>
+   <a class="choice" href="#case-c">
+    <div>
+     <span class="sec-tag tag-amber" data-i="cCTag">상황 C · 최후의 수단</span>
+     <h3 data-i="cCTitle">목록에 파일이 하나도 안 떠요</h3>
+     <p data-i="cCDesc">폴더 정보가 완전히 날아갔을 때 디스크 바닥에서 사진·문서·영상을 직접 파내는 방법</p>
+    </div>
+    <span class="go" data-i="cCGo">전체 영역 강제 복구 보기 →</span>
+   </a>
+  </div>
+ </section>
+
+ <section id="case-a">
+  <span class="sec-tag tag-green" data-i="aTag">상황 A 따라하기</span>
+  <h2 data-i="aTitle">실수로 지운 파일 골라서 복구하기 (일반 복구 모드)</h2>
+  <p class="sec-sub" data-i="aSub">복구 전에 미리보기로 살릴 수 있는 파일인지 직접 눈으로 확인하고 골라냅니다.</p>
+  <div class="steps">
+   <div class="step">
+    <div class="num">1</div>
+    <div>
+     <h3 data-i="a1t">상단 [파일 복구] → [일반 복구 모드]에서 드라이브 클릭</h3>
+     <p data-i="a1d">파일을 잃어버린 드라이브(예: Volume E:) 버튼을 클릭하면 삭제된 파일 스캔이 바로 시작됩니다.</p>
+    </div>
+   </div>
+   <div class="step">
+    <div class="num">2</div>
+    <div>
+     <h3 data-i="a2t">신호등 배지와 [미리보기]로 생존 여부 확인</h3>
+     <p data-i="a2d">각 줄의 [미리보기]를 누르면 사진 썸네일이나 문서 내용을 복구 전에 바로 볼 수 있습니다.</p>
+     <div class="badges">
+      <span class="b-pill b-green" data-i="bGood">● 유망: 정상 복구 가능성 높음</span>
+      <span class="b-pill b-amber" data-i="bWarn">▲ 주의: 일부 덮어쓰기 의심 (미리보기 확인)</span>
+      <span class="b-pill b-red" data-i="bLost">■ 소실/0: 내용 비워짐 (SSD TRIM 등)</span>
+     </div>
+    </div>
+   </div>
+   <div class="step">
+    <div class="num">3</div>
+    <div>
+     <h3 data-i="a3t">파일 체크 → 반드시 [다른 드라이브]에 저장</h3>
+     <p data-i="a3d">되살릴 파일을 체크하고 다른 드라이브(외장하드, 다른 USB, D: 등)의 빈 폴더를 고른 뒤 [원래 폴더 구조 그대로 복원]을 켜고 [▶ 선택한 파일 복구하기]를 누르세요.</p>
+     <div class="callout green">
+      <strong data-i="aDoneT">✓ 완료 후 결과 배지 읽는 법</strong>
+      <span data-i="aDoneD">초록(✓ 해시 일치)은 완벽 복구, 노랑(⚠ 덮어쓰기/손상)은 일부 손상 가능성, 빨강(✗ 복구 실패)은 데이터 소실입니다.</span>
+     </div>
+    </div>
+   </div>
+  </div>
+ </section>
+
+ <section id="case-b">
+  <span class="sec-tag tag-blue" data-i="bTag">상황 B 따라하기</span>
+  <h2 data-i="bTitle">고장·포맷된 USB·SD카드 안전 복구 (포렌식 복구 모드)</h2>
+  <p class="sec-sub" data-i="bSub">불안정한 USB를 직접 계속 읽으면 고장이 심해집니다. 먼저 정상 드라이브에 복사본(.dd)을 떠놓고 안전하게 꺼냅니다.</p>
+
+  <div class="subhead" data-i="bPart1">1부. 망가진 USB를 안전한 복사본(.dd) 파일로 뜨기</div>
+  <div class="steps">
+   <div class="step">
+    <div class="num">1</div>
+    <div>
+     <h3 data-i="b1t">[저장장치 목록]에서 USB 확인 후 [이미징 원본으로 선택]</h3>
+     <p data-i="b1d">모델명과 용량(예: 32 GB, 64 GB)을 보고 내 USB를 찾아 오른쪽 [이미징 원본으로 선택]을 누릅니다.</p>
+    </div>
+   </div>
+   <div class="step">
+    <div class="num">2</div>
+    <div>
+     <h3 data-i="b2t">여유 공간이 넉넉한 다른 드라이브에 .dd 저장</h3>
+     <p data-i="b2d">[저장할 이미지(.dd)]에 예: D:\backup\my_usb.dd를 지정하고 [▶ 이미징 시작하기]를 누릅니다. 끝나면 원본 USB는 뽑아서 안전하게 보관하세요!</p>
+    </div>
+   </div>
+  </div>
+
+  <div class="subhead" data-i="bPart2">2부. 복사본에서 파일 꺼내고 원래 폴더 구조로 받기</div>
+  <div class="steps">
+   <div class="step">
+    <div class="num">3</div>
+    <div>
+     <h3 data-i="b3t">[파일 복구] → [포렌식 복구 모드]에서 my_usb.dd 복구</h3>
+     <p data-i="b3d">원본 이미지에 my_usb.dd, 저장 폴더에 새 빈 폴더(예: D:\backup\recovered)를 고르고 [비할당 영역 정밀 카빙 포함]과 [복구 파일 명세서 자동 생성]을 켠 채 [▶ 복구 시작하기]를 누릅니다.</p>
+    </div>
+   </div>
+   <div class="step">
+    <div class="num">4</div>
+    <div>
+     <h3 data-i="b4t">[📁 원래 폴더 구조로 별도 복사] 클릭 한 번으로 깔끔하게 정리!</h3>
+     <p data-i="b4d">완료 배너의 [📁 원래 폴더 구조로 별도 복사]를 누르고 새 빈 폴더(예: D:\backup\원래폴더복원)를 지정해 시작하세요.</p>
+     <div class="callout blue">
+      <strong data-i="bTreeT">📁 ART-000001__ 번호를 일일이 지울 필요가 없습니다</strong>
+      <span data-i="bTreeD">봉인된 원본 증적 폴더(recovered/)는 그대로 보존하면서, 선택한 새 폴더에 원래 쓰던 폴더 계층과 파일명 그대로 자동 정리해 복사합니다. (이름표 없이 카빙된 파일은 _Carved_Unallocated 폴더에 모입니다.)</span>
+     </div>
+    </div>
+   </div>
+  </div>
+ </section>
+
+ <section id="case-c">
+  <span class="sec-tag tag-amber" data-i="cTag">상황 C 따라하기</span>
+  <h2 data-i="cTitle">목록에 파일이 하나도 안 뜰 때 (전체 영역 강제 카빙)</h2>
+  <p class="sec-sub" data-i="cSub">파일 이름표가 다 지워졌어도 사진(JPG/PNG/HEIC), 한글·오피스·PDF(HWP/HWPX/PDF/DOCX/XLSX/PPTX), 압축(ZIP/7z), 영상(MP4/MOV) 조각을 끝까지 찾아냅니다.</p>
+  <div class="steps">
+   <div class="step">
+    <div class="num">1</div>
+    <div>
+     <h3 data-i="c1t">포렌식 복구 모드에서 카빙 옵션 2개 모두 체크</h3>
+     <p data-i="c1d">상황 B처럼 만든 .dd 복사본을 선택한 뒤, [비할당 영역 정밀 카빙 포함]과 그 아래 [전체 영역 강제 카빙]을 둘 다 체크하고 [▶ 복구 시작하기]를 누르세요.</p>
+     <div class="callout amber">
+      <strong data-i="cTipT">⏱ 시간이 오래 걸릴 때 중단하려면?</strong>
+      <span data-i="cTipD">진행률 바 오른쪽의 [■ 작업 취소] 버튼을 누르면 원본 손상 없이 언제든 안전하게 멈춥니다.</span>
+     </div>
+    </div>
+   </div>
+  </div>
+ </section>
+
+ <section id="faq">
+  <span class="sec-tag tag-blue" data-i="fTag">문제 해결</span>
+  <h2 data-i="fTitle">자주 묻는 질문 (FAQ)</h2>
+  <div class="faq">
+   <details open>
+    <summary data-i="q1">복구 시작 버튼이 안 눌리거나 빨간 경고창으로 저장 폴더가 차단돼요.</summary>
+    <p data-i="a1">복구할 파일이 들어 있던 드라이브와 저장할 폴더가 같은 드라이브(또는 봉인된 recovered/ 폴더 안쪽)일 때 데이터 덮어쓰기를 막기 위해 자동 차단됩니다. 다른 드라이브(D:, 외장하드, 다른 USB 등)에 새 빈 폴더를 만들어 선택해 주세요.</p>
+   </details>
+   <details>
+    <summary data-i="q2">지운 파일이나 USB 장치가 목록에 아예 나타나지 않아요.</summary>
+    <p data-i="a2">프로그램을 닫고 forensic-gui.exe를 [마우스 우클릭 → 관리자 권한으로 실행]으로 다시 켜보세요. 일반 권한에서는 Windows가 원시 볼륨과 물리 USB 접근을 막습니다.</p>
+   </details>
+   <details>
+    <summary data-i="q3">복구된 파일이 열리지 않거나 내용이 전부 0(빈 화면)으로 나와요.</summary>
+    <p data-i="a3">요즘 PC·노트북의 SSD는 파일을 지우면 즉시 데이터를 0으로 비우는 TRIM 기능이 작동합니다. 이미 TRIM으로 0이 된 블록이나, 삭제 후 다른 파일이 덮어쓴 자리는 어떤 복구 프로그램으로도 되살릴 수 없습니다.</p>
+   </details>
+   <details>
+    <summary data-i="q4">법원·분쟁 제출용으로 복구 파일이 위변조되지 않았음을 어떻게 검증하나요?</summary>
+    <p data-i="a4">반드시 하드웨어 쓰기 방지기(Write Blocker)를 거쳐 [디스크 이미징 → 포렌식 복구 모드]로 작업한 뒤, 상단 [무결성 검증] 탭에서 recover.audit.jsonl, recover.manifest.json, 그리고 별도 보관한 64자리 공개키(.pubkey.hex)를 넣어 검증하세요.</p>
+   </details>
+  </div>
+ </section>
+</main>
+
+<footer>
+ <div class="wrap">
+  ForensicsRecovery v0.2.8 · <a id="ft-home" href="index.html" data-i="ftHome">메인 페이지</a> · <a href="https://github.com/SmallTyrant/ForensicsRecovery/releases">GitHub Releases</a> · MIT OR Apache-2.0
+ </div>
+</footer>
+
+<script>
+const G={
+ko:{
+navHome:"홈으로",navDownload:"다운로드",
+jStop:"0. 복구 전 필수 주의",jStart:"1. 다운로드·실행",jChoose:"2. 내 상황 고르기",jCaseA:"상황 A: 삭제 파일",jCaseB:"상황 B: 포맷·고장 USB",jCaseC:"상황 C: 전체 강제 복구",jFaq:"자주 묻는 질문",
+kicker:"v0.2.8 · 초보자용 클릭 따라하기 가이드",
+title:"명령어 몰라도 괜찮습니다.\n순서대로 클릭만 하세요.",
+lead:"실수로 지운 사진·문서부터 \"포맷해야 합니다\"가 뜨는 고장 난 USB·SD카드까지, 원본을 해치지 않고 안전하게 되살리는 가장 쉬운 순서입니다.",
+btnDl:"⬇ forensic-gui.exe 무료 다운로드",btnPick:"내 상황에 맞는 복구법 바로 찾기 →",
+s0Tag:"0단계 · 가장 중요",s0Title:"복구하기 전에 이 3가지만 먼저 멈추세요",s0Sub:"급한 마음에 잘못 누른 버튼 하나가 살아 있던 데이터를 영구 삭제할 수 있습니다.",
+w1t:"\"포맷해야 합니다\"는 무조건 취소",w1d:"USB·SD카드를 꽂았을 때 뜨는 포맷·초기화 창에서 확인을 누르면 파일 목차가 덮어씌워집니다. 반드시 [취소]를 누르세요.",
+w2t:"잃어버린 드라이브에 저장 금지",w2d:"파일이 지워진 드라이브에는 이 프로그램조차 내려받지 마세요. 복구 파일을 담을 다른 USB·외장하드·D 드라이브를 준비하세요.",
+w3t:"딸깍·긁히는 소리가 나면 전원 끄기",w3d:"하드디스크에서 물리적인 소음이 나면 부품 손상입니다. 프로그램을 돌리지 말고 즉시 분리해 전문 업체에 맡기세요.",
+s1Tag:"1단계 · 30초 준비",s1Title:"프로그램 다운로드 및 관리자 권한 실행",s1Sub:"설치 과정 없이 실행 파일 하나로 바로 작동합니다.",
+st1t:"정상 드라이브에 forensic-gui.exe 다운로드",st1d:"GitHub Releases 페이지에서 forensic-gui.exe를 내려받습니다. 반드시 파일을 잃어버린 드라이브가 아닌 정상 드라이브(바탕화면, D: 등)에 받으세요.",
+st2t:"마우스 우클릭 → [관리자 권한으로 실행]",st2d:"그냥 더블클릭하면 휴지통 파일만 보입니다. 휴지통을 비웠거나 USB·외장하드를 복구할 때는 반드시 관리자 권한으로 켜야 합니다.",
+smartT:"💡 파란색 \"Windows의 PC 보호\" 창이 뜬다면?",smartD:"무료 오픈소스 프로그램이라 뜨는 기본 안내입니다. 창 안의 [추가 정보] 글자를 누른 뒤 아래에 나타나는 [실행] 버튼을 누르면 바로 열립니다.",
+st3t:"언어 변경과 [?] 도움말 버튼",st3d:"상단 오른쪽 [⚙ 설정]에서 한국어 / English / 日本語를 즉시 바꿀 수 있으며, 모든 버튼 옆의 [?]를 누르면 기능과 주의사항을 알려줍니다.",
+s2Tag:"2단계 · 상황 선택",s2Title:"지금 어떤 상황이신가요?",s2Sub:"아래 3가지 카드 중 내 상황과 가장 가까운 카드를 클릭하세요.",
+cATag:"상황 A · 가장 빠름",cATitle:"실수로 파일을 지웠어요",cADesc:"드라이브는 평소처럼 잘 열리는데 사진·문서를 삭제했거나 휴지통을 비운 경우",cAGo:"일반 복구 모드 따라하기 →",
+cBTag:"상황 B · 안전 사본 복구",cBTitle:"포맷 창이 뜨거나 포맷했어요",cBDesc:"USB·SD카드가 안 열리고 \"포맷해야 합니다\"가 뜨거나 실수로 포맷해 버린 경우",cBGo:"포렌식 안전 복구 따라하기 →",
+cCTag:"상황 C · 최후의 수단",cCTitle:"목록에 파일이 하나도 안 떠요",cCDesc:"폴더 정보가 완전히 날아갔을 때 디스크 바닥에서 사진·문서·영상을 직접 파내는 방법",cCGo:"전체 영역 강제 복구 보기 →",
+aTag:"상황 A 따라하기",aTitle:"실수로 지운 파일 골라서 복구하기 (일반 복구 모드)",aSub:"복구 전에 미리보기로 살릴 수 있는 파일인지 직접 눈으로 확인하고 골라냅니다.",
+a1t:"상단 [파일 복구] → [일반 복구 모드]에서 드라이브 클릭",a1d:"파일을 잃어버린 드라이브(예: Volume E:) 버튼을 클릭하면 삭제된 파일 스캔이 바로 시작됩니다.",
+a2t:"신호등 배지와 [미리보기]로 생존 여부 확인",a2d:"각 줄의 [미리보기]를 누르면 사진 썸네일이나 문서 내용을 복구 전에 바로 볼 수 있습니다.",
+bGood:"● 유망: 정상 복구 가능성 높음",bWarn:"▲ 주의: 일부 덮어쓰기 의심 (미리보기 확인)",bLost:"■ 소실/0: 내용 비워짐 (SSD TRIM 등)",
+a3t:"파일 체크 → 반드시 [다른 드라이브]에 저장",a3d:"되살릴 파일을 체크하고 다른 드라이브(외장하드, 다른 USB, D: 등)의 빈 폴더를 고른 뒤 [원래 폴더 구조 그대로 복원]을 켜고 [▶ 선택한 파일 복구하기]를 누르세요.",
+aDoneT:"✓ 완료 후 결과 배지 읽는 법",aDoneD:"초록(✓ 해시 일치)은 완벽 복구, 노랑(⚠ 덮어쓰기/손상)은 일부 손상 가능성, 빨강(✗ 복구 실패)은 데이터 소실입니다.",
+bTag:"상황 B 따라하기",bTitle:"고장·포맷된 USB·SD카드 안전 복구 (포렌식 복구 모드)",bSub:"불안정한 USB를 직접 계속 읽으면 고장이 심해집니다. 먼저 정상 드라이브에 복사본(.dd)을 떠놓고 안전하게 꺼냅니다.",
+bPart1:"1부. 망가진 USB를 안전한 복사본(.dd) 파일로 뜨기",
+b1t:"[저장장치 목록]에서 USB 확인 후 [이미징 원본으로 선택]",b1d:"모델명과 용량(예: 32 GB, 64 GB)을 보고 내 USB를 찾아 오른쪽 [이미징 원본으로 선택]을 누릅니다.",
+b2t:"여유 공간이 넉넉한 다른 드라이브에 .dd 저장",b2d:"[저장할 이미지(.dd)]에 예: D:\\backup\\my_usb.dd를 지정하고 [▶ 이미징 시작하기]를 누릅니다. 끝나면 원본 USB는 뽑아서 안전하게 보관하세요!",
+bPart2:"2부. 복사본에서 파일 꺼내고 원래 폴더 구조로 받기",
+b3t:"[파일 복구] → [포렌식 복구 모드]에서 my_usb.dd 복구",b3d:"원본 이미지에 my_usb.dd, 저장 폴더에 새 빈 폴더(예: D:\\backup\\recovered)를 고르고 [비할당 영역 정밀 카빙 포함]과 [복구 파일 명세서 자동 생성]을 켠 채 [▶ 복구 시작하기]를 누릅니다.",
+b4t:"[📁 원래 폴더 구조로 별도 복사] 클릭 한 번으로 깔끔하게 정리!",b4d:"완료 배너의 [📁 원래 폴더 구조로 별도 복사]를 누르고 새 빈 폴더(예: D:\\backup\\원래폴더복원)를 지정해 시작하세요.",
+bTreeT:"📁 ART-000001__ 번호를 일일이 지울 필요가 없습니다",bTreeD:"봉인된 원본 증적 폴더(recovered/)는 그대로 보존하면서, 선택한 새 폴더에 원래 쓰던 폴더 계층과 파일명 그대로 자동 정리해 복사합니다. (이름표 없이 카빙된 파일은 _Carved_Unallocated 폴더에 모입니다.)",
+cTag:"상황 C 따라하기",cTitle:"목록에 파일이 하나도 안 뜰 때 (전체 영역 강제 카빙)",cSub:"파일 이름표가 다 지워졌어도 사진(JPG/PNG/HEIC), 한글·오피스·PDF(HWP/HWPX/PDF/DOCX/XLSX/PPTX), 압축(ZIP/7z), 영상(MP4/MOV) 조각을 끝까지 찾아냅니다.",
+c1t:"포렌식 복구 모드에서 카빙 옵션 2개 모두 체크",c1d:"상황 B처럼 만든 .dd 복사본을 선택한 뒤, [비할당 영역 정밀 카빙 포함]과 그 아래 [전체 영역 강제 카빙]을 둘 다 체크하고 [▶ 복구 시작하기]를 누르세요.",
+cTipT:"⏱ 시간이 오래 걸릴 때 중단하려면?",cTipD:"진행률 바 오른쪽의 [■ 작업 취소] 버튼을 누르면 원본 손상 없이 언제든 안전하게 멈춥니다.",
+fTag:"문제 해결",fTitle:"자주 묻는 질문 (FAQ)",
+q1:"복구 시작 버튼이 안 눌리거나 빨간 경고창으로 저장 폴더가 차단돼요.",a1:"복구할 파일이 들어 있던 드라이브와 저장할 폴더가 같은 드라이브(또는 봉인된 recovered/ 폴더 안쪽)일 때 데이터 덮어쓰기를 막기 위해 자동 차단됩니다. 다른 드라이브(D:, 외장하드, 다른 USB 등)에 새 빈 폴더를 만들어 선택해 주세요.",
+q2:"지운 파일이나 USB 장치가 목록에 아예 나타나지 않아요.",a2:"프로그램을 닫고 forensic-gui.exe를 [마우스 우클릭 → 관리자 권한으로 실행]으로 다시 켜보세요. 일반 권한에서는 Windows가 원시 볼륨과 물리 USB 접근을 막습니다.",
+q3:"복구된 파일이 열리지 않거나 내용이 전부 0(빈 화면)으로 나와요.",a3:"요즘 PC·노트북의 SSD는 파일을 지우면 즉시 데이터를 0으로 비우는 TRIM 기능이 작동합니다. 이미 TRIM으로 0이 된 블록이나, 삭제 후 다른 파일이 덮어쓴 자리는 어떤 복구 프로그램으로도 되살릴 수 없습니다.",
+q4:"법원·분쟁 제출용으로 복구 파일이 위변조되지 않았음을 어떻게 검증하나요?",a4:"반드시 하드웨어 쓰기 방지기(Write Blocker)를 거쳐 [디스크 이미징 → 포렌식 복구 모드]로 작업한 뒤, 상단 [무결성 검증] 탭에서 recover.audit.jsonl, recover.manifest.json, 그리고 별도 보관한 64자리 공개키(.pubkey.hex)를 넣어 검증하세요.",
+ftHome:"메인 페이지"
+},
+en:{
+navHome:"Home",navDownload:"Download",
+jStop:"0. Stop First",jStart:"1. Download & Run",jChoose:"2. Pick Situation",jCaseA:"Case A: Deleted Files",jCaseB:"Case B: Broken/Formatted USB",jCaseC:"Case C: Deep Carve",jFaq:"FAQ",
+kicker:"v0.2.8 · Click-by-Click Beginner Guide",
+title:"No command line needed.\nJust follow the clicks.",
+lead:"From accidentally deleted photos and documents to USB drives and SD cards asking to be formatted—follow these safe steps without risking your source data.",
+btnDl:"⬇ Download forensic-gui.exe Free",btnPick:"Find the right steps for my situation →",
+s0Tag:"Step 0 · Read First",s0Title:"Stop and check these 3 rules before anything else",s0Sub:"One wrong click in a rush can permanently overwrite files that were still recoverable.",
+w1t:"Always CANCEL \"Format disk\" popups",w1d:"If Windows asks to format or initialize your USB/SD card, click [Cancel]. Formatting overwrites directory metadata.",
+w2t:"Never write to the drive that lost files",w2d:"Do not save or download anything—even this app—onto the affected drive. Prepare another USB, external drive, or D: drive.",
+w3t:"Power off immediately if a drive clicks",w3d:"Clicking or grinding sounds mean mechanical hardware damage. Power it off right away and contact a cleanroom recovery lab.",
+s1Tag:"Step 1 · 30-Second Setup",s1Title:"Download & Run as Administrator",s1Sub:"Single portable executable—no installer or extra runtime required.",
+st1t:"Download forensic-gui.exe onto a healthy drive",st1d:"Get forensic-gui.exe from GitHub Releases and save it on a healthy drive (such as Desktop or D:), never on the drive that lost data.",
+st2t:"Right-click → [Run as administrator]",st2d:"Normal double-clicking can only see Recycle Bin items. Administrator privileges are required to scan permanently deleted files and USB/SD volumes.",
+smartT:"💡 Seeing a blue \"Windows protected your PC\" popup?",smartD:"Because this is a free open-source tool without a paid EV certificate, SmartScreen may appear. Click [More info] → [Run anyway].",
+st3t:"Switch languages & click [?] anytime",st3d:"Open [⚙ Settings] in the top bar to switch between English, Korean, and Japanese instantly. Click [?] next to any button for safety guidance.",
+s2Tag:"Step 2 · Choose Your Case",s2Title:"What happened to your files?",s2Sub:"Click the card below that best matches your current situation.",
+cATag:"Case A · Fastest",cATitle:"I accidentally deleted files",cADesc:"Your drive still opens normally, but photos/documents were deleted or the Recycle Bin was emptied.",cAGo:"Follow Standard Recovery →",
+cBTag:"Case B · Safe Image First",cBTitle:"\"Format disk\" popup or formatted USB/SD",cBDesc:"Your USB/SD card won't open, asks to format, or was accidentally formatted.",cBGo:"Follow Forensic Recovery →",
+cCTag:"Case C · Last Resort",cCTitle:"0 files show up in the list",cCDesc:"Directory tables were wiped—carve photos, Office/PDF docs, archives, and videos directly from raw sectors.",cCGo:"Follow Full Deep Carving →",
+aTag:"Case A Walkthrough",aTitle:"Preview and Recover Deleted Files (Standard Recovery Mode)",aSub:"Inspect survival indicators and live previews before restoring.",
+a1t:"Open [Recover] → [Standard Recovery Mode] and click your drive",a1d:"Click the drive button (e.g., Volume E:) to immediately scan for deleted entries.",
+a2t:"Check the Survival Badge and click [Preview]",a2d:"Click [Preview] on any row to inspect an image thumbnail, text snippet, or 256-byte hex header before recovering.",
+bGood:"● Good: High chance of clean recovery",bWarn:"▲ Caution: Possible overwrite (check Preview)",bLost:"■ Lost/0: Zeroed blocks (SSD TRIM, etc.)",
+a3t:"Select files → Save to a [Different Drive]",a3d:"Check the files you want, pick an empty folder on a different drive (external HDD/USB, D:, etc.), optionally enable [Restore original folder structure], and click [▶ Recover Selected Files].",
+aDoneT:"✓ Reading post-recovery badges",aDoneD:"Green (✓ Hash Match) = verified intact; Amber (⚠ Overwritten/Corrupted) = partial damage possible; Red (✗ Failed) = unrecoverable.",
+bTag:"Case B Walkthrough",bTitle:"Broken or Formatted USB / SD Card (Forensic Recovery Mode)",bSub:"Repeatedly reading a failing USB drive directly can worsen damage. Save a .dd backup image onto a healthy drive first.",
+bPart1:"Part 1. Create a Safe Backup Copy (.dd Image)",
+b1t:"Open [Devices], verify your USB/SD by model & size, and click [Select as Imaging Source]",b1d:"Your internal disk is usually PhysicalDrive0; attached USB/SD drives are typically PhysicalDrive1 or 2.",
+b2t:"Save the .dd image onto a healthy drive with plenty of free space",b2d:"Set an output path such as D:\\backup\\my_usb.dd, keep post-write verification enabled, and click [▶ Start Imaging]. Unplug and store your original USB safely once done!",
+bPart2:"Part 2. Extract Files & Copy Back to Original Folders",
+b3t:"Open [Recover] → [Forensic Recovery Mode] and run recovery on my_usb.dd",b3d:"Select my_usb.dd, pick a new empty output folder (e.g., D:\\backup\\recovered), keep unallocated carving and reports checked, and click [▶ Start Recovery].",
+b4t:"Click [📁 Copy to Original Folders] for clean folder & filename restoration!",b4d:"In the green completion banner, click [📁 Copy to Original Folders], pick a separate empty folder (e.g., D:\\backup\\restored_tree), and start copying.",
+bTreeT:"📁 No need to manually strip ART-000001__ prefixes",bTreeD:"Your sealed recovered/ evidence folder stays 100% untouched while all valid files are copied into their original folder tree and filenames (carved files are organized under _Carved_Unallocated).",
+cTag:"Case C Walkthrough",cTitle:"When 0 Files Appear in the List (Full Deep Carving)",cSub:"Even when filenames are gone, Deep Carving rescues JPG/PNG/HEIC, PDF/DOCX/XLSX/PPTX/HWP/HWPX, ZIP/7z, and MP4/MOV files by binary signature.",
+c1t:"Enable BOTH carving checkboxes in Forensic Recovery Mode",c1d:"Select your .dd image copy, check both [Include deep carving of unallocated space] AND [Force full-disk carving], then click [▶ Start Recovery].",
+cTipT:"⏱ Need to stop a long scan?",cTipD:"Click [■ Cancel] on the right side of the progress bar anytime to stop cleanly without harming your source.",
+fTag:"Troubleshooting",fTitle:"Frequently Asked Questions (FAQ)",
+q1:"Why is the Start button disabled or my target folder blocked with a red warning?",a1:"Saving onto the same drive that lost files (or inside a sealed recovered/ folder) is automatically blocked to prevent data overwrite. Pick a new empty folder on another drive (D:, external USB/HDD, etc.).",
+q2:"Why don't deleted files or physical USB drives show up?",a2:"Close the app, then Right-click forensic-gui.exe → [Run as administrator]. Windows blocks raw volume and physical disk access without elevation.",
+q3:"Why won't a recovered file open, or why is it all zeros?",a3:"Modern SSDs erase deleted blocks to 0x00 almost immediately via TRIM. Blocks already zeroed by TRIM—or overwritten by new files after deletion—cannot be reconstructed by any software.",
+q4:"How do I prove zero tampering for evidentiary or dispute workflows?",a4:"Acquire through a hardware write blocker using [Imaging → Forensic Recovery Mode], then open the [Verify] tab with recover.audit.jsonl, recover.manifest.json, and your separately stored 64-hex public key (.pubkey.hex).",
+ftHome:"Main Page"
+},
+ja:{
+navHome:"ホームへ",navDownload:"ダウンロード",
+jStop:"0. 復元前の注意",jStart:"1. ダウンロード・起動",jChoose:"2. 状況を選ぶ",jCaseA:"状況A: 削除ファイル",jCaseB:"状況B: 故障・フォーマットUSB",jCaseC:"状況C: 全領域強制復元",jFaq:"よくある質問",
+kicker:"v0.2.8 · 初心者向けクリック手順ガイド",
+title:"コマンド知識は不要です。\n順番通りにクリックするだけ。",
+lead:"誤って消した写真・書類から「フォーマットする必要があります」と出る故障USB・SDカードまで、元データを傷つけずに安全に取り戻す手順です。",
+btnDl:"⬇ forensic-gui.exe 無料ダウンロード",btnPick:"自分の状況に合った手順を探す →",
+s0Tag:"ステップ 0 · 最重要",s0Title:"作業を始める前に、この3つだけは絶対に避けてください",s0Sub:"焦って押した1クリックで、残っていたデータまで完全に消えてしまうことがあります。",
+w1t:"「フォーマットする必要があります」は必ずキャンセル",w1d:"USBやSDカードを挿したときのフォーマット・初期化画面で実行を押すと管理情報が上書きされます。必ず［キャンセル］を押してください。",
+w2t:"データを失ったドライブへの保存は厳禁",w2d:"消えたドライブにはこのソフト自体も保存しないでください。復元先として別のUSB・外付けHDD・Dドライブ等を用意してください。",
+w3t:"カチカチ・ガリガリ異音がしたらすぐ電源オフ",w3d:"ハードディスクから物理的な異音がする場合は部品損傷です。ソフトを動かさず直ちに取り外して専門業者へ依頼してください。",
+s1Tag:"ステップ 1 · 30秒で準備",s1Title:"ダウンロードと「管理者として実行」",s1Sub:"インストール不要、1つの実行ファイルだけで動作します。",
+st1t:"正常な別ドライブに forensic-gui.exe をダウンロード",st1d:"GitHub Releasesから forensic-gui.exe をダウンロードします。必ずデータを失ったドライブ以外の場所（デスクトップやD:など）に保存してください。",
+st2t:"右クリック →［管理者として実行］で起動",st2d:"通常のダブルクリック起動ではごみ箱の中しか見えません。ごみ箱を空にした場合やUSB・SDカードの復元には必ず管理者権限が必要です。",
+smartT:"💡 青い「WindowsによってPCが保護されました」が出たら？",smartD:"無料オープンソースソフトのため表示される標準確認画面です。［詳細情報］をクリックし、下に現れる［実行］ボタンを押すと起動します。",
+st3t:"言語切り替えと［?］ヘルプボタン",st3d:"右上の［⚙ 設定］から日本語 / 한국어 / English を即座に切り替えられます。各ボタン横の［?］を押すと詳しい説明が表示されます。",
+s2Tag:"ステップ 2 · 状況を選択",s2Title:"現在どのような状況ですか？",s2Sub:"下の3つのカードから、今の状態に一番近いものをクリックしてください。",
+cATag:"状況 A · 最速",cATitle:"誤ってファイルを削除した",cADesc:"ドライブ自体は普通に開けるが、写真・書類を消した／ごみ箱を空にした場合",cAGo:"通常復元モードの手順へ →",
+cBTag:"状況 B · 保全コピー復元",cBTitle:"フォーマット要求が出る・フォーマットした",cBDesc:"USB・SDカードが開けず「フォーマットする必要があります」と出る、または誤ってフォーマットした場合",cBGo:"フォレンジック安全復元の手順へ →",
+cCTag:"状況 C · 最終手段",cCTitle:"一覧にファイルが1件も出ない",cCDesc:"フォルダ情報が完全に消えたディスクから写真・文書・動画を直接掘り起こす方法",cCGo:"全領域強制カービングへ →",
+aTag:"状況 A の手順",aTitle:"削除したファイルをプレビューして選別復元（通常復元モード）",aSub:"復元する前に生存予測マークとプレビューで中身を確認してから選べます。",
+a1t:"上部［ファイル復元］→［通常復元モード］で対象ドライブをクリック",a1d:"ファイルを失ったドライブ（例: Volume E:）をクリックするとスキャンが始まります。",
+a2t:"生存予測バッジと［プレビュー］で状態を確認",a2d:"各行の［プレビュー］を押すと、写真サムネイルや文書の先頭をその場で確認できます。",
+bGood:"● 良好: 正常に復元できる可能性大",bWarn:"▲ 注意: 一部上書きの疑い（プレビュー確認）",bLost:"■ 消失/0: 0埋め消去済み（SSD TRIM等）",
+a3t:"ファイルにチェック → 必ず［別のドライブ］へ保存",a3d:"戻したいファイルを選び、別ドライブ（外付けHDD、別USB、D:など）の空フォルダを指定し、［元のフォルダ構造をそのまま復元］にチェックを入れて［▶ 選択したファイルを復元］を押します。",
+aDoneT:"✓ 完了後のバッジの見方",aDoneD:"緑（✓ ハッシュ一致）＝完全復元、黄（⚠ 上書き/破損）＝一部破損の可能性、赤（✗ 復元失敗）＝データ領域消失。",
+bTag:"状況 B の手順",bTitle:"故障・フォーマット済み USB / SDカードの安全復元（フォレンジック復元モード）",bSub:"不安定なUSBを直接何度も読み込むと故障が悪化します。先に正常ドライブへ丸ごとコピー（.dd）を作ってから取り出します。",
+bPart1:"パート1. USB丸ごとの安全なコピー（.ddファイル）を作る",
+b1t:"［デバイス一覧］でモデル名・容量を確認し［イメージ作成元に選択］をクリック",b1d:"通常はPC内蔵ディスクが PhysicalDrive0、挿したUSB等は PhysicalDrive1 や 2 です。",
+b2t:"空き容量が十分な別ドライブに .dd を保存",b2d:"保存先に例: D:\\backup\\my_usb.dd を指定し［▶ イメージ作成を開始］を押します。完了したら元のUSBは取り外して安全に保管してください！",
+bPart2:"パート2. コピーからファイルを復元し、元のフォルダ構造で取り出す",
+b3t:"［ファイル復元］→［フォレンジック復元モード］で my_usb.dd を復元",b3d:"元イメージに my_usb.dd、保存先に空フォルダ（例: D:\\backup\\recovered）を指定し、カービングと明細書生成にチェックを入れたまま［▶ 復元を開始］を押します。",
+b4t:"［📁 元のフォルダ構造で別コピー］でワンクリック整理！",b4d:"完了バナーの［📁 元のフォルダ構造で別コピー］を押し、別の空フォルダ（例: D:\\backup\\restored_files）を選んでコピーを開始します。",
+bTreeT:"📁 ART-000001__ 番号を手作業で消す必要はありません",bTreeD:"封印された証跡フォルダ（recovered/）は無傷で残したまま、別フォルダへ元のフォルダ階層・ファイル名のまま綺麗にコピーします（カービング救出ファイルは _Carved_Unallocated に整理されます）。",
+cTag:"状況 C の手順",cTitle:"一覧にファイルが出ないとき（全領域強制カービング）",cSub:"ファイル名が消えていても、写真（JPG/PNG/HEIC）・文書（PDF/DOCX/XLSX/PPTX/HWP/HWPX）・圧縮（ZIP/7z）・動画（MP4/MOV）を直接救出します。",
+c1t:"フォレンジック復元モードでカービング2項目を両方チェック",c1d:"状況Bで作成した .dd コピーを選び、［未割当領域の精密カービングを含める］と［全領域を強制カービング］の両方にチェックを入れて［▶ 復元を開始］を押します。",
+cTipT:"⏱ 途中で中断したいときは？",cTipD:"進捗バー右側の［■ 作業キャンセル］を押せば、元データを傷つけずいつでも安全に停止できます。",
+fTag:"トラブル解決",fTitle:"よくある質問（FAQ）",
+q1:"開始ボタンが押せない、または赤い警告が出て保存先フォルダがブロックされます。",a1:"復元元と同じドライブ（または封印済み recovered/ フォルダ配下）はデータ上書き防止のため自動遮断されます。別ドライブ（D:、外付けHDD、別USBなど）に新しい空フォルダを作って選択してください。",
+q2:"削除したファイルやUSBデバイスが一覧にまったく表示されません。",a2:"ソフトを閉じ、forensic-gui.exe を［右クリック → 管理者として実行］で起動し直してください。通常権限ではWindowsにより生ボリュームや物理ディスクの読み取りが制限されます。",
+q3:"復元したファイルが開けない、または中身がすべて0（真っ黒）です。",a3:"現在のSSDは削除直後に内部データを0埋め消去するTRIM機能が働きます。すでにTRIM消去された領域や、削除後に別データで上書きされた領域はどのソフトでも復元できません。",
+q4:"法廷・紛争提出用に改ざんがないことを検証するには？",a4:"ハードウェアライトブロッカー経由で［イメージ作成 → フォレンジック復元モード］を実行し、上部［整合性検証］タブに recover.audit.jsonl、recover.manifest.json、別途保管した64桁公開鍵（.pubkey.hex）を入力して検証してください。",
+ftHome:"トップページ"
+}};
+const select=document.getElementById("lang");
+function applyLang(l){
+ const t=G[l]||G.en;
+ document.documentElement.lang=l;
+ document.querySelectorAll("[data-i]").forEach(el=>{
+  const v=t[el.dataset.i];
+  if(v!==undefined) el.textContent=v;
+ });
+ const homeHref="index.html?lang="+l;
+ document.getElementById("home-link").href=homeHref;
+ document.getElementById("nav-home").href=homeHref;
+ document.getElementById("ft-home").href=homeHref;
+ select.value=l;
+}
+let cur=new URLSearchParams(location.search).get("lang");
+try{cur=cur||localStorage.getItem("lang")}catch(e){}
+const navL=(navigator.language||"").slice(0,2);
+applyLang(G[cur]?cur:G[navL]?navL:"ko");
+select.addEventListener("change",()=>{
+ const v=select.value;
+ applyLang(v);
+ try{localStorage.setItem("lang",v)}catch(e){}
+ const u=new URL(location.href);
+ u.searchParams.set("lang",v);
+ history.replaceState(null,"",u);
+});
+</script>
+</body>
+</html>

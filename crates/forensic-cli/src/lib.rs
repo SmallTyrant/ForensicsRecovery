@@ -94,9 +94,12 @@ pub enum Commands {
     ListDevices,
 
     /// Generates a persistent examiner Ed25519 keypair (`<output>` secret key + `<output>.pub` public key).
+    /// Accepts either `--output <KEY_FILE>` or `--out-dir <DIRECTORY>` (writes `examiner.key` + `examiner.key.pub`).
     Keygen {
-        #[arg(long)]
-        output: PathBuf,
+        #[arg(long, required_unless_present = "out_dir")]
+        output: Option<PathBuf>,
+        #[arg(long, conflicts_with = "output")]
+        out_dir: Option<PathBuf>,
     },
 
     /// Generates a standard RFC 3161 SHA-256 Timestamp Query (`.tsq`) for a sealed `CaseManifest` file.
@@ -292,8 +295,27 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
             Ok(out)
         }
 
-        Commands::Keygen { output } => {
-            if let Some(parent) = output.parent() {
+        Commands::Keygen { output, out_dir } => {
+            let resolved_output = match (output, out_dir) {
+                (Some(p), None) => {
+                    if p.is_dir() {
+                        p.join("examiner.key")
+                    } else {
+                        p
+                    }
+                }
+                (None, Some(dir)) => {
+                    fs::create_dir_all(&dir)?;
+                    dir.join("examiner.key")
+                }
+                (Some(p), Some(_)) => p,
+                (None, None) => {
+                    return Err(CliError::InvalidUsage(String::from(
+                        "either --output <FILE> or --out-dir <DIR> must be specified",
+                    )));
+                }
+            };
+            if let Some(parent) = resolved_output.parent() {
                 if !parent.as_os_str().is_empty() {
                     fs::create_dir_all(parent)?;
                 }
@@ -301,8 +323,8 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
             let kp = Ed25519KeyPair::generate()?;
             let secret_hex = kp.secret_key_hex();
             let pub_hex = kp.public_key_hex();
-            fs::write(&output, format!("{secret_hex}\n"))?;
-            let mut pub_os = output.as_os_str().to_os_string();
+            fs::write(&resolved_output, format!("{secret_hex}\n"))?;
+            let mut pub_os = resolved_output.as_os_str().to_os_string();
             pub_os.push(".pub");
             let pub_path = PathBuf::from(pub_os);
             fs::write(&pub_path, format!("{pub_hex}\n"))?;
@@ -310,7 +332,7 @@ pub fn execute_cli(cli: Cli, raw_cli_args: Vec<String>) -> Result<String, CliErr
             let mut out = String::from("=== Persistent Examiner Ed25519 Keypair Generated ===\n");
             out.push_str(&format!(
                 "Secret Key File (KEEP PRIVATE): {}\n",
-                output.display()
+                resolved_output.display()
             ));
             out.push_str(&format!(
                 "Public Key File (SHARE/REGISTER): {}\n",

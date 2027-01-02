@@ -3,14 +3,14 @@
 [한국어](README.md) | [English](README.en.md) | **日本語**
 
 > **大切なファイルが消えてしまい、急いで復元したい方へ**  
-> コマンド操作なしでそのまま手順通りに進められる 👉 **[初心者向けGUI復元ガイド（USER_GUIDE.ja.md）](docs/USER_GUIDE.ja.md)** を先にご覧ください。
+> コマンド操作なしでそのまま手順通りに進められる 👉 **[Webステップ別復元ガイド](https://smalltyrant.github.io/ForensicsRecovery/guide.html?lang=ja)** | **[初心者向けGUI復元ガイド（USER_GUIDE.ja.md）](docs/USER_GUIDE.ja.md)** | **[最新 Windows 実行ファイル（Releases）](https://github.com/SmallTyrant/ForensicsRecovery/releases)**
 
 外部Cライブラリ（`libtsk`、`libewf`）に依存せず、純粋な Rust で実装したディスクイメージング・ファイル復元・完全性検証ツールです。  
 読み取り専用の入力アクセス、不良セクタの `Mapfile` 分離記録、追記専用 SHA-256 ハッシュチェーン監査ログ、Ed25519 署名付き `CaseManifest` 封印を基本動作としています。
 
 * **言語 / ライセンス:** Rust（Cargo Workspace）、MIT OR Apache-2.0 デュアルライセンス
 * **実行ファイル:** `forensic-cli.exe`（CLI）、`forensic-gui.exe`（ネイティブデスクトップ GUI）
-* **ドキュメント基準バージョン:** `v0.2.7`
+* **ドキュメント基準バージョン:** `v0.2.8`
 
 ---
 
@@ -36,8 +36,8 @@
 * **NIST 公式認証ツールではない:** 後述の検証結果は NIST による認証ではなく、公開されている NIST CFReDS/CFTT 参照イメージ 11種（L0 基本カービングおよび一部 DFR ケース）に対して開発者が実施した**自主再現検証（Self-Validation）**です。L1/L2 の断片化カービングや全フォーマットを網羅するものではありません。
 * **ソフトウェア読み取り専用の限界:** `GENERIC_READ` / `O_RDONLY` が防げるのは本プロセスからの書き込みのみです。物理ディスク接続時に OS の自動マウントやファイルシステムのジャーナル再生によって発生するカーネル側の書き込みは防げないため、証拠保全では必ず**ハードウェアライトブロッカー（Write Blocker）**を使用してください。
 * **通常復元モード（Standard Mode）の証拠利用禁止:** GUI の通常復元モードは稼働中ボリュームを直接スキャンし、監査ログやマニフェストを生成しません。個人向けの簡易復元専用であり、法的証跡の作成には使用しないでください。
-* **署名鍵・確認書・タイムスタンプの制約（`v0.2.7` 時点）:**
-  * CLI は事前発行した固定鑑定人鍵（`--signing-key-file`）に対応していますが、GUI は現時点でセッションごとの一時鍵（ephemeral key）のみを使用します。
+* **署名鍵・確認書・タイムスタンプの制約（`v0.2.8` 時点）:**
+  * CLI（`--signing-key-file`）および GUI（`⚙ 設定 → 固定 Ed25519 署名鍵`）の両方で事前発行した固定鑑定人鍵に対応しており、空欄時はセッションごとの一時鍵（ephemeral key）を使用します。
   * 監査ログの UTC 時刻は実行ホストのローカル時計基準です。第三者による時刻証明が必要な場合は、封印済みの `.manifest.json` に対して外部の認定 TSA で RFC 3161 タイムスタンプ（`.tsr`）を別途取得してください。
   * `evidence_certificate.html` は現在 `recover` コマンドのみ生成します（`acquire`/`clone` は `.manifest.json` と `.sha256` を出力）。
 * **未対応フォーマット・機能範囲:**

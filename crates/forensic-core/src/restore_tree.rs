@@ -299,7 +299,12 @@ pub fn build_restored_relative_path(
         .unwrap_or_else(|| String::from("unnamed"));
 
     let trimmed_orig = original_path.trim();
-    if trimmed_orig.is_empty() || trimmed_orig.eq_ignore_ascii_case("[Unallocated]") {
+    let lower_orig = trimmed_orig.to_ascii_lowercase();
+    if trimmed_orig.is_empty()
+        || lower_orig == "[unallocated]"
+        || lower_orig.starts_with("[unallocated]/")
+        || lower_orig.starts_with("[unallocated]\\")
+    {
         return PathBuf::from(CARVED_FOLDER_NAME).join(fallback_name);
     }
 
@@ -461,7 +466,7 @@ fn parse_rfc4180_csv(input: &str) -> Vec<Vec<String>> {
             }
         } else {
             match ch {
-                '"' => {
+                '"' if current_field.is_empty() => {
                     in_quotes = true;
                 }
                 ',' => {

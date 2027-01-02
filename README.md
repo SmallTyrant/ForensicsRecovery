@@ -3,7 +3,7 @@
 **한국어** | [English](README.en.md) | [日本語](README.ja.md)
 
 > **파일이 날아가서 급하게 복구하러 오셨나요?**  
-> 명령어를 몰라도 마우스 클릭만으로 따라 할 수 있는 👉 **[초보자용 GUI 복구 가이드 (USER_GUIDE.md)](docs/USER_GUIDE.md)** | **[최신 Windows 실행 파일 다운로드 (Releases)](https://github.com/SmallTyrant/ForensicsRecovery/releases)**
+> 명령어를 몰라도 마우스 클릭만으로 따라 할 수 있는 👉 **[웹 따라하기 복구 가이드](https://smalltyrant.github.io/ForensicsRecovery/guide.html)** | **[초보자용 GUI 가이드 (USER_GUIDE.md)](docs/USER_GUIDE.md)** | **[최신 Windows 실행 파일 다운로드 (Releases)](https://github.com/SmallTyrant/ForensicsRecovery/releases)**
 
 ![ForensicsRecovery GUI 메인 화면](docs/images/01_gui_main.png)
 
@@ -12,7 +12,7 @@
 
 - **언어 / 라이선스:** Rust (Cargo Workspace), MIT OR Apache-2.0 듀얼 라이선스 (용량 제한·유료 결제 없음)
 - **실행 파일:** `forensic-gui.exe` (네이티브 데스크톱 GUI), `forensic-cli.exe` (CLI)
-- **문서 기준 버전:** `v0.2.7`
+- **문서 기준 버전:** `v0.2.8`
 
 ---
 
@@ -41,10 +41,10 @@
 - **SSD TRIM 블록 복구 불가:** 삭제 후 OS가 TRIM으로 `0x00` 초기화한 블록은 어떤 소프트웨어로도 복구할 수 없습니다.
 
 <details>
-<summary><b>세부 기술 제약 및 미지원 범위 펼치기 (v0.2.6 기준)</b></summary>
+<summary><b>세부 기술 제약 및 미지원 범위 펼치기 (v0.2.8 기준)</b></summary>
 
 - **서명 키·확인서·타임스탬프 제약:**
-  - CLI는 사전 발급한 고정 감정인 키(`--signing-key-file`)를 지원하지만, GUI는 현재 일회용 세션 키(ephemeral key)만 사용합니다.
+  - CLI(`--signing-key-file`)와 GUI(`⚙ 설정 → 고정 Ed25519 서명 키`) 모두 사전 발급한 고정 감정인 키를 지원하며, 미지정 시 일회용 세션 키(ephemeral key)로 서명합니다.
   - 감사 로그의 UTC 시각은 실행 호스트 시계 기준입니다. 제3자 시점 증명이 필요하면 봉인된 `.manifest.json`에 대해 외부 공인 TSA로 RFC 3161 타임스탬프(`.tsr`)를 별도 발급해야 합니다.
   - `evidence_certificate.html`은 현재 `recover` 명령에서만 생성됩니다(`acquire`/`clone`은 `.manifest.json` 및 `.sha256` 생성).
 - **포맷·기능 미지원 범위:**

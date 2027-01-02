@@ -60,11 +60,18 @@ impl BlockDevice for PartitionSliceDevice {
             return Ok(ReadStatus::Full);
         }
         if offset >= self.len {
-            return Ok(ReadStatus::Partial { bytes_read: 0 });
+            return Ok(ReadStatus::Eof);
         }
-        let max_len = ((self.len - offset) as usize).min(buf.len());
-        self.inner
-            .read_at(self.offset.saturating_add(offset), &mut buf[..max_len])
+        let max_len = ((self.len - offset).min(buf.len() as u64)) as usize;
+        let status = self
+            .inner
+            .read_at(self.offset.saturating_add(offset), &mut buf[..max_len])?;
+        match status {
+            ReadStatus::Full if max_len < buf.len() => Ok(ReadStatus::Partial {
+                bytes_read: max_len,
+            }),
+            other => Ok(other),
+        }
     }
 }
 
@@ -231,7 +238,7 @@ pub fn enumerate_quick_disks() -> Vec<QuickDiskChoice> {
                 let vol_path = format!(r"\\.\{letter}:");
                 choices.push(QuickDiskChoice {
                     id: root.clone(),
-                    display_name: format!("{letter}: 드라이브 ({root})"),
+                    display_name: format!("Volume {letter}: ({root})"),
                     detail: String::from("Mounted Volume / Recycle Bin"),
                     source: QuickSourceKind::LogicalDrive {
                         drive_root: root_path,

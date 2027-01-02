@@ -1023,4 +1023,94 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    fn restore_tree_preserves_verify_audit_and_cli_keygen_supports_out_dir(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+
+        // 1. Verify CLI `keygen --out-dir` creates `examiner.key` and `examiner.key.pub`
+        let keys_dir = tmp.path().join("keys");
+        let keygen_report = forensic_cli::run_from_os_args([
+            "forensic-cli",
+            "keygen",
+            "--out-dir",
+            &keys_dir.to_string_lossy(),
+        ])?;
+        let key_path = keys_dir.join("examiner.key");
+        let pub_path = keys_dir.join("examiner.key.pub");
+        assert!(key_path.is_file());
+        assert!(pub_path.is_file());
+        assert!(keygen_report.contains("Persistent Examiner Ed25519 Keypair Generated"));
+
+        // 2. Run Forensic Recover with persistent signing key, then RestoreTree, then VerifyAudit
+        let src_path = tmp.path().join("src_usb.img");
+        fs::write(&src_path, build_synthetic_fat32_with_pdf())?;
+        let rec_dir = tmp.path().join("sealed_recovered");
+
+        let rec = execute_gui_job(
+            GuiJobRequest::Recover {
+                input: src_path,
+                mapfile: None,
+                output_dir: rec_dir.clone(),
+                carve: true,
+                carve_full_disk: false,
+                export_reports: true,
+                case_id: String::from("CASE-RESTORE-VERIFY"),
+                operator: String::from("examiner_park"),
+                signing_key_file: Some(key_path),
+            },
+            UiLanguage::Korean,
+        );
+        assert!(rec.success, "recover failed: {}", rec.detail_log);
+
+        // Attempt into subfolder of `sealed_recovered` -> must be blocked without mutating `sealed_recovered`
+        let blocked = execute_gui_job(
+            GuiJobRequest::RestoreTree {
+                artifacts_csv: rec_dir.join("artifacts.csv"),
+                restore_dir: rec_dir.join("illegal_sub"),
+                include_partial: true,
+            },
+            UiLanguage::Korean,
+        );
+        assert!(!blocked.success);
+
+        // Copy into separate `restored_tree` folder
+        let restore_dir = tmp.path().join("restored_tree");
+        let restored = execute_gui_job(
+            GuiJobRequest::RestoreTree {
+                artifacts_csv: rec_dir.join("artifacts.csv"),
+                restore_dir: restore_dir.clone(),
+                include_partial: true,
+            },
+            UiLanguage::Korean,
+        );
+        assert!(
+            restored.success,
+            "restore_tree failed: {}",
+            restored.detail_log
+        );
+        assert!(restore_dir.join("HELLO.TXT").is_file());
+        assert!(restore_dir.join("_Carved_Unallocated").is_dir());
+
+        // Sealed `sealed_recovered/` MUST still pass VerifyAudit 100% with external trusted public key!
+        let trusted_pub = fs::read_to_string(&pub_path)?.trim().to_string();
+        let verify = execute_gui_job(
+            GuiJobRequest::VerifyAudit {
+                audit_log: rec_dir.join("recover.audit.jsonl"),
+                manifest: rec_dir.join("recover.manifest.json"),
+                pubkey: Some(trusted_pub),
+                tsr: None,
+                tsa_ca: None,
+            },
+            UiLanguage::Korean,
+        );
+        assert!(
+            verify.success,
+            "verify-audit failed after RestoreTree: {}",
+            verify.detail_log
+        );
+
+        Ok(())
+    }
 }

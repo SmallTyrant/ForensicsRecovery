@@ -137,9 +137,10 @@ pub fn configure_cjk_fonts_and_light_theme(ctx: &egui::Context, lang: UiLanguage
         FontId::new(12.5, FontFamily::Monospace),
     );
 
-    style.spacing.item_spacing = egui::vec2(8.0, 9.0);
-    style.spacing.button_padding = egui::vec2(12.0, 7.0);
-    style.spacing.window_margin = Margin::same(16);
+    style.spacing.item_spacing = egui::vec2(10.0, 10.0);
+    style.spacing.button_padding = egui::vec2(14.0, 7.5);
+    style.spacing.interact_size = egui::vec2(44.0, 30.0);
+    style.spacing.window_margin = Margin::same(20);
 
     let mut visuals = Visuals::light();
     visuals.panel_fill = BG_CANVAS;

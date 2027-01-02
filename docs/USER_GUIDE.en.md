@@ -1,401 +1,119 @@
-# ForensicsRecovery
+# Beginner's File Recovery Guide (`forensic-gui.exe` — v0.2.8)
 
-[한국어](README.md) | **English** | [日本語](README.ja.md)
+[한국어](USER_GUIDE.md) | **English** | [日本語](USER_GUIDE.ja.md) | 🌐 **[Open Clean Web Guide](https://smalltyrant.github.io/ForensicsRecovery/guide.html?lang=en)**
 
-> **Lost files and need to recover them right now?**  
-> Follow the click-by-click 👉 **[Beginner's GUI Recovery Guide (USER_GUIDE.en.md)](docs/USER_GUIDE.en.md)** | **[Download Latest Windows Binaries (Releases)](https://github.com/SmallTyrant/ForensicsRecovery/releases)**
-
-![ForensicsRecovery GUI Main Screen](docs/images/01_gui_main.png)
-
-A free disk imaging, file recovery, and integrity verification suite built in pure Rust with zero external C library dependencies (`libtsk`, `libewf`).  
-Designed around read-only source access, explicit bad-sector `Mapfile` tracking, append-only SHA-256 hash-chained audit logs, and Ed25519-signed `CaseManifest` sealing.
-
-- **Language / License:** Rust (Cargo Workspace), dual-licensed under MIT OR Apache-2.0 (no capacity limits, no paywalls)
-- **Binaries:** `forensic-gui.exe` (native desktop GUI), `forensic-cli.exe` (CLI)
-- **Documented Version:** `v0.2.6`
+This step-by-step guide shows you how to recover deleted files or rescue data from a damaged/formatted USB drive or SD card using only your mouse—no command-line knowledge needed.  
+Clicking the wrong option in a hurry can permanently overwrite surviving files, so **stop and check these 3 rules first**.
 
 ---
 
-## Table of Contents
+## Step 0: 3 Things You Must NEVER Do Before Recovery
 
-1. [Key Limitations Before You Start](#1-key-limitations-before-you-start)
-2. [Installation and Execution](#2-installation-and-execution)
-3. [GUI Usage (`forensic-gui.exe`)](#3-gui-usage-forensic-guiexe)
-4. [CLI Usage (`forensic-cli.exe`)](#4-cli-usage-forensic-cliexe)
-5. [Recovery Modes and Restoring Original Folder Structure](#5-recovery-modes-and-restoring-original-folder-structure)
-6. [Integrity Model and Design Principles](#6-integrity-model-and-design-principles)
-7. [Architecture (Cargo Workspace)](#7-architecture-cargo-workspace)
-8. [Self-Validation Results (11 NIST CFReDS / CFTT Public Reference Images)](#8-self-validation-results-11-nist-cfreds--cftt-public-reference-images)
-9. [Supported Formats Summary](#9-supported-formats-summary)
-10. [License and Legal Scope Notice](#10-license-and-legal-scope-notice)
+1. **Always click [Cancel] if Windows says "You need to format the disk" or "Initialize Disk".**
+   * Clicking Format or Initialize overwrites critical partition and directory structures.
+2. **Do NOT save, download, or install anything onto the drive that lost your files.**
+   * Writing new files onto the affected drive overwrites the space where your deleted files still live.
+   * Prepare **another drive with plenty of free space** (such as an external SSD/HDD, a second USB drive, or `D:\`) to receive your recovered files.
+3. **If a hard drive makes clicking or grinding noises, power it off immediately.**
+   * Mechanical head/platter damage gets worse every second it spins—take clicking drives directly to a cleanroom hardware recovery lab.
 
 ---
 
-## 1. Key Limitations Before You Start
+## Step 1: Download and Launch the App
 
-Review these core constraints before using this tool in production or evidentiary workflows.
+1. Download **`forensic-gui.exe`** from the GitHub **[Releases](https://github.com/SmallTyrant/ForensicsRecovery/releases)** page.
+   * **Important:** Save `forensic-gui.exe` onto a healthy drive (e.g., Desktop or `D:\`), **never** onto the drive that lost files.
+2. **Right-click `forensic-gui.exe` → click [Run as administrator]**.
+   * Running without Administrator privileges only sees Recycle Bin files. To recover permanently deleted files (`Shift+Delete` or emptied Recycle Bin) or scan USB/SD raw volumes, you **must** run as Administrator.
+3. **If a blue "Windows protected your PC" (SmartScreen) window appears:**
+   * Because this is a free open-source tool without a paid commercial EV certificate, Windows may show a standard prompt.
+   * Click **`More info`**, then click **`Run anyway`** at the bottom.
 
-- **Not NIST-Certified:** The 11-image results below are **developer self-validation** against public NIST CFReDS/CFTT reference images (L0 basic carving and selected DFR cases), not an official NIST certification or endorsement.
-- **Hardware Write Blocker Required:** Software `GENERIC_READ` / `O_RDONLY` only prevents writes from this process and cannot block OS automounting or filesystem journal replay writes. Always use a **hardware write blocker** for evidentiary acquisition.
-- **Standard Recovery Mode Is Not for Evidence:** The GUI Standard Recovery Mode scans live volumes directly and does not generate audit logs or signed manifests. It is strictly for personal convenience recovery.
-- **SSD TRIM Blocks Cannot Be Recovered:** Once an OS trims deleted blocks on an SSD and zeroes them (`0x00`), no software can recover the original contents.
-
-<details>
-<summary><b>Expand Detailed Technical Constraints & Unsupported Scope (as of v0.2.6)</b></summary>
-
-- **Signing Key, Certificate, and Timestamp Limits:**
-  - The CLI supports persistent examiner signing keys (`--signing-key-file`), whereas the GUI currently uses per-session ephemeral keys only.
-  - Audit log UTC timestamps are derived from the local host clock. If independent third-party time proof is required, obtain an RFC 3161 timestamp token (`.tsr`) against the sealed `.manifest.json` from an external trusted TSA.
-  - `evidence_certificate.html` is currently generated by `recover` only (`acquire` and `clone` output `.manifest.json` and `.sha256`).
-- **Unsupported Formats & Scope:**
-  - The `clone` subcommand currently supports in-place streaming clone and read-back verification against **pre-created target image files** only—not direct writes to raw physical disks.
-  - `.E01` support is EWF v1 **read-only** (no `.E01` writing) and has been NIST-verified against a single-segment (`103 MB`) image only. EWF v2 (`.Ex01`) is unsupported.
-  - Unsupported: decryption of BitLocker/LUKS/FileVault (header detection only), NTFS LZNT1 compression, APFS/HFS+/ReFS parsing, and heavily fragmented file carving.
-- **Code Signing:** Release binaries are not signed with a commercial EV certificate. Building from source or verifying `SHA256SUMS.txt` and GitHub Artifact Attestations is recommended.
-
-</details>
+> To switch the interface language (`한국어` / `English` / `日本語`), click **`⚙ Settings`** in the top navigation bar.  
+> Click the **`[?]`** button on the right side of any button to see a plain-language explanation of what it does.
 
 ---
 
-## 2. Installation and Execution
+## Step 2: Pick Your Situation
 
-Both the CLI and GUI build in a single command with no external runtime or system SQLite dependency (`rusqlite` `bundled` feature; release profile uses `lto = "fat"`, `codegen-units = 1`).
-
-- **Pre-built Binaries:** Download `forensic-gui.exe`, `forensic-cli.exe`, and `SHA256SUMS.txt` from GitHub [Releases](https://github.com/SmallTyrant/ForensicsRecovery/releases).
-- **Build from Source:**
-  ```powershell
-  cargo build --release
-  # Output binaries:
-  #   target\release\forensic-gui.exe
-  #   target\release\forensic-cli.exe
-  ```
-
-### Privilege Requirements (Windows)
-- **Standard User:** Analyzing existing image files (`.dd`/`.E01`/`.001`), Recycle Bin (`$Recycle.Bin`) recovery, and integrity verification.
-- **Administrator (`Right-click → Run as administrator`):** Physical device enumeration (`list-devices`), raw physical disk imaging (`\\.\PhysicalDriveN`), and raw volume scanning for permanently deleted files (`Shift+Delete` or emptied Recycle Bin).
-
----
-
-## 3. GUI Usage (`forensic-gui.exe`)
-
-Click the `[?]` icon next to major controls to view exact behavior and safety notes. Any long-running operation can be stopped safely via `■ Cancel` in the top progress banner.
-
-| Your Situation | Menu to Use | Key Features |
-| :--- | :--- | :--- |
-| Accidentally deleted files / emptied Recycle Bin | **File Recovery → Standard Recovery Mode** | Survival indicator + live preview, checkbox selective restore |
-| "Format disk" pop-up / RAW / broken USB or SD card | **Disk Imaging → Forensic Recovery Mode** | Safe `.dd` acquisition, full recovery/carving + `📁 Copy to Original Folder Structure` |
-| Verify 1-byte tampering on recovered output | **Integrity Verification** | Hash chain, tail truncation, Ed25519 signature, full on-disk re-hash |
-
-<details>
-<summary><b>Scenario A: Quick Selective Recovery — Standard Recovery Mode (Click-by-Click)</b></summary>
-
-> For personal recovery only. You must choose an output folder on a **different drive** (same-drive writes are blocked automatically).
-
-1. Launch `forensic-gui.exe` (**Right-click → Run as administrator** for permanently deleted files; if Windows SmartScreen appears, click `More info` → `Run anyway`) → **File Recovery** → **Standard Recovery Mode**.
-2. Select the drive or image file (`.dd`/`.E01`/`.001`) to scan.
-3. Check the **survival indicator** (`● Good` / `▲ Caution` / `■ Lost/0`) and click **Preview** (image thumbnail, text, or 256-byte hex dump) before restoring.
-4. Check target files → select an output folder on a different drive → optionally enable `Restore original folder structure` / `Recovery Report (HTML)` → click **▶ Recover Selected Files**.
-5. Review post-recovery row statuses (`✓ Hash Match` / `⚠ Overwritten/Corrupted` / `✗ Recovery Failed`). If 0 entries appear, use the switch button to launch forensic full-disk carving.
-
-</details>
-
-<details>
-<summary><b>Scenario B: Damaged Partition / RAW / Formatted Disk Recovery — Forensic Mode (Click-by-Click)</b></summary>
-
-> Never click Windows **"Format disk"** or **"Initialize Disk"**, and never run `chkdsk /f` prior to imaging—they overwrite source metadata.  
-> Connect evidentiary disks through a **hardware write blocker**; for non-evidentiary recovery, disabling OS automount (`automount disable` in `diskpart`) beforehand is recommended.
-
-1. **Acquire a Working Copy (Disk Imaging):**
-   - Open **Storage Devices**, confirm the damaged disk by model and capacity, and click **Select as Imaging Source**.
-   - In **Disk Imaging**, set an output `.dd` path on a separate healthy drive (enable `Split image`—e.g., `2048 MB`—if saving onto FAT32).
-   - Keep `Verify full image after writing` checked → click **▶ Start Imaging** → disconnect the original disk once complete.
-2. **Diagnose Volumes (Optional):**
-   - In **Volume Diagnostics**, select the `.dd` image → enable `512-byte full-sector deep scan` → click **▶ Run Diagnostics**.
-   - Inspect backup GPT candidates, surviving FAT32/exFAT/NTFS/ext4 offsets, and encrypted volume headers (BitLocker/LUKS/APFS).
-3. **Run Forensic Recovery:**
-   - Open **File Recovery → Forensic Recovery Mode** and select the `.dd` (or `.E01`/`.001`) image (`.mapfile.json` in the same folder links automatically).
-   - Choose an empty output folder → enable `Include deep carving of unallocated space` and `Auto-generate recovery manifest/reports` (enable `Force full-disk carving` if no valid volume was found) → click **▶ Start Recovery**.
-4. **Copy Back to Original Folders & Filenames (Optional):**
-   - Once complete, click **`📁 Copy to Original Folder Structure`** in the results panel and pick a separate empty folder. (The sealed `recovered/` evidence directory remains untouched.)
-
-</details>
-
-<details>
-<summary><b>Scenario C: Tamper Verification — Integrity Verification Tab (Click-by-Click)</b></summary>
-
-1. Open the **Integrity Verification** tab.
-2. Select `recover.audit.jsonl` (or `evidence.dd.audit.jsonl`) and its matching `.manifest.json`.
-3. Paste the separately stored 64-character hex Ed25519 public key (`.pubkey.hex`) → click **▶ Run Verification**.
-   - Verifies hash chain continuity, 1-byte log edits, deleted/reordered lines, tail truncation, Ed25519 signature, and on-disk SHA-256 of every exported artifact (`files/*`, `exports/*`).
-   - Leaving the public key blank falls back to the manifest's embedded key and raises an `EMBEDDED_MANIFEST_PUBKEY_ONLY` warning.
-
-</details>
-
-![Forensic Recovery Results and Integrity Verification Screen](docs/images/04_forensic_verify.png)
-
-<details>
-<summary><b>Expand Full GUI Menu Summary & Forensic Output Layout</b></summary>
-
-### GUI Menu Summary
-
-| Menu | Function |
+| What Happened? | Follow This Section |
 | :--- | :--- |
-| **Home** | Quick-launch cards for the 6 core workflows |
-| **File Recovery** | **Standard Mode** (preview & selective restore) / **Forensic Mode** (full image + mapfile recovery, carving, audit sealing, copy to original folder structure) |
-| **Disk Imaging** | Multi-pass raw acquisition (`.dd`/`.001`) with `.mapfile.json` and post-write verification |
-| **Volume Diagnostics** | Backup GPT recovery candidates, VBR/superblock hunting, encrypted volume header detection |
-| **Image Clone** | In-place clone to a pre-created target image file (8-char confirmation token required) + read-back hash check |
-| **Storage Devices** | Lists physical disks (path, model, size, serial, 8-char token) with one-click imaging source selection |
-| **Integrity Verification** | Full cryptographic verification of audit log, manifest, signature, and on-disk files |
-| **⚙ Settings** | Live language switch (Korean / English / Japanese), default Case ID/Operator, running binary self-SHA-256 |
-
-### Forensic Recovery Output Layout
-
-```text
-D:\cases\CASE-001\recovered\
-├─ files\
-│  ├─ ART-000001__contract.hwp          # Unique ID + sanitized original filename
-│  ├─ ART-000002__photo.heic
-│  └─ ART-000003__carved_0x0001A000.jpg # Carved from unallocated space (no original name)
-├─ artifacts.csv                        # Full artifact listing (Excel-compatible)
-├─ artifacts.jsonl                      # Full artifact listing (JSON Lines)
-├─ artifacts.sqlite                     # Full artifact listing (SQLite DB)
-├─ evidence_certificate.html            # A4 printable recovery & hash summary
-├─ recovery_summary.txt                 # Status breakdown summary
-├─ recover.audit.jsonl                  # Append-only SHA-256 hash-chained audit log
-├─ recover.manifest.json                # File hashes + log tail seal + Ed25519 signature
-└─ recover.manifest.json.pubkey.hex     # 64-char hex Ed25519 public key for verification
-```
-
-> Renaming or deleting files inside `recovered\files\` will break `verify-audit`. Keep `recovered\` untouched and use the GUI **`📁 Copy to Original Folder Structure`** button (or the PowerShell script in Section 5) to copy files into a separate working directory.
-
-</details>
+| I accidentally deleted photos/documents and emptied the Recycle Bin (the drive still opens normally) | 👉 **[Situation A: Standard Recovery Mode](#situation-a-recover-accidentally-deleted-files-standard-recovery-mode)** |
+| Windows asks to "Format disk" when I plug in my USB/microSD, or I accidentally formatted it | 👉 **[Situation B: Broken or Formatted USB/SD](#situation-b-recover-a-broken-or-formatted-usbsd-card)** |
+| Situation A found 0 files, or the folder table was completely wiped | 👉 **[Situation C: Full Deep Carving](#situation-c-when-no-files-appear-in-the-list-full-deep-carving)** |
 
 ---
 
-## 4. CLI Usage (`forensic-cli.exe`)
+## Situation A: Recover Accidentally Deleted Files (Standard Recovery Mode)
 
-Examples below use **Windows PowerShell**. On Linux/macOS, replace line-continuation backticks (`` ` ``) with `\` and use `/dev/sdX` or `/dev/rdiskN` device paths.
+Use this when your drive (`C:`, `D:`, USB drive, etc.) opens normally in Explorer, and only specific files were deleted.
 
-```powershell
-# 1) Generate a persistent examiner Ed25519 keypair (store the private key securely offline)
-.\target\release\forensic-cli.exe keygen --out-dir D:\keys
-
-# 2) List connected physical disks and 8-char device fingerprint tokens (Administrator)
-.\target\release\forensic-cli.exe list-devices
-
-# 3) Multi-pass acquisition (read-only + post-write verification + Mapfile & audit log)
-.\target\release\forensic-cli.exe acquire `
-  --source \\.\PhysicalDrive1 `
-  --output D:\cases\CASE-001\evidence.dd `
-  --split-bytes 2147483648 `
-  --verify-after-write `
-  --operator examiner_kim `
-  --case-id CASE-2026-001 `
-  --signing-key-file D:\keys\examiner.key `
-  --write-blocker-used
-
-# 4) Scan partition tables and hunt for surviving VBRs / superblocks
-.\target\release\forensic-cli.exe scan `
-  --input D:\cases\CASE-001\evidence.dd `
-  --deep-sector-scan
-
-# 5) Forensic recovery + unallocated carving + artifact exports
-#    (Use --carve-scope full if volume metadata is completely destroyed)
-.\target\release\forensic-cli.exe recover `
-  --input D:\cases\CASE-001\evidence.dd `
-  --mapfile D:\cases\CASE-001\evidence.dd.mapfile.json `
-  --output-dir D:\cases\CASE-001\recovered `
-  --carve `
-  --carve-scope unallocated `
-  --signing-key-file D:\keys\examiner.key `
-  --export-csv D:\cases\CASE-001\recovered\artifacts.csv `
-  --export-jsonl D:\cases\CASE-001\recovered\artifacts.jsonl `
-  --export-sqlite D:\cases\CASE-001\recovered\artifacts.sqlite
-
-# 6) Image file clone (fingerprint token confirmation + mandatory read-back check)
-.\target\release\forensic-cli.exe clone `
-  --source D:\cases\CASE-001\evidence.dd `
-  --target E:\backup\evidence_copy.raw `
-  --confirm-target-id a1b2c3d4 `
-  --operator examiner_kim
-
-# 7) Verify audit chain, tail seal, Ed25519 signature, and all on-disk files
-.\target\release\forensic-cli.exe verify-audit `
-  --audit-log D:\cases\CASE-001\recovered\recover.audit.jsonl `
-  --manifest D:\cases\CASE-001\recovered\recover.manifest.json `
-  --pubkey <64-char-hex-trusted-public-key>
-```
+1. Click **`Recover`** in the top bar → select **`Standard Recovery Mode`**.
+2. Click the **drive** that lost your files (e.g., `Volume E:`) to start scanning.
+3. Once the list appears, check the **Survival Indicator** and **Preview** before recovering:
+   * **`● Good` (Green):** High chance of clean, intact recovery.
+   * **`▲ Caution` (Amber):** Header looks partially overwritten—check with Preview first.
+   * **`■ Lost/0` (Red):** Data blocks are already zeroed out (common on SSDs due to TRIM).
+   * Click **`Preview`** on any row to view an instant photo thumbnail, text snippet, or 256-byte hex header before restoring.
+4. Check the **checkboxes** next to the files you want back.
+5. Choose an **Output Folder**.
+   * **Important:** Pick an empty folder on a **different drive** from the one being recovered. Selecting the same drive is automatically blocked to protect your data.
+6. Optionally check **`Restore original folder structure`**, then click **`▶ Recover Selected Files`**.
+7. Check the color-coded result badge on each row:
+   * **Green (`✓ Hash Match`):** Recovered cleanly with verified hash match.
+   * **Amber (`⚠ Overwritten/Corrupted`):** Extracted, but parts of the file may have been overwritten after deletion.
+   * **Red (`✗ Recovery Failed`):** Data clusters were unrecoverable.
 
 ---
 
-## 5. Recovery Modes and Restoring Original Folder Structure
+## Situation B: Recover a Broken or Formatted USB/SD Card
 
-### Standard Recovery Mode vs. Forensic Recovery Mode
+Repeatedly scanning an unstable or corrupted USB/SD card directly can wear it out further.  
+The safest method is a two-step workflow: **1) save a complete `.dd` backup copy onto a healthy drive, then 2) extract your files from that copy.**
 
-| Aspect | Standard Recovery Mode (GUI Only) | Forensic Recovery Mode (CLI / GUI) |
-| :--- | :--- | :--- |
-| **Intended Use** | Previewing and selectively restoring personal files | Damaged/formatted disk analysis with audit trails and hash seals |
-| **Input** | Direct drive access or image (`.dd`/`.E01`/`.001`) | Pre-acquired image + `.mapfile.json` (recommended) |
-| **Output Naming** | Original filenames and folder hierarchy (same-drive blocked) | `files/ART-XXXXXX__<safe_name>` (path-sanitized) |
-| **Integrity Artifacts** | Post-restore hash + magic-header check, Recovery Report (HTML) | `artifacts.{csv,jsonl,sqlite}`, `recover.audit.jsonl`, signed `recover.manifest.json`, `evidence_certificate.html` |
-| **Scan Cap** | Capped at 2M records per scan to guard memory | Full traversal (no cap) |
-| **Evidentiary Suitability** | **Not suitable** (live volume writes possible, no audit chain) | Usable with proper acquisition procedure, external TSA, and standard-tool cross-check |
+### What You Need
+* A **healthy drive with more free space than the total capacity of your USB/SD card** (for example, at least 40 GB free on `D:\` for a 32 GB USB drive).
 
-### Copying Forensic Output Back to Original Folders & Filenames
+### 1. Save a Safe Backup Copy (`.dd` Image) of the USB/SD Card
+1. Click **`Devices`** in the top bar.
+2. Find your USB drive or SD card in the table.
+   * Your PC's main internal drive is usually `PhysicalDrive0`, while a plugged-in USB/SD card is typically `PhysicalDrive1` or `2`. Double-check the **Model** and **Size (e.g., 32 GB, 64 GB)**.
+3. Click **`Select as Imaging Source`** on that row (this switches automatically to the `Imaging` screen).
+4. For **`Output Image (.dd)`**, choose a folder on your healthy drive and give it a filename (e.g., `D:\usb_backup\my_usb.dd`).
+5. Keep **`Verify output image after write`** checked, then click **`▶ Start Imaging`**.
+6. Once finished, **unplug your original damaged USB/SD card and set it aside safely**. Everything else is done safely from `my_usb.dd`.
 
-- **Using the GUI (Recommended):** Click **`📁 Copy to Original Folder Structure`** on the forensic recovery results screen and pick an empty destination folder. The sealed `recovered/` folder remains untouched, `Failed`/`ZeroedOrTrimmed` items are skipped, and Windows reserved names and long paths are handled automatically.
-- **CLI / Automation:** Use the PowerShell script below for scripted batch restoration.
-
-<details>
-<summary><b>Expand PowerShell Batch Restore Script (for CLI / Automation, based on `artifacts.csv`)</b></summary>
-
-Copies files into a separate directory without modifying the sealed `recovered/` folder. Handles directory relocation via relative path fallback, escapes Windows reserved device names (`CON`, `NUL`, `PRN`, `COM1`, etc.), and supports long paths (`\\?\`).
-
-```powershell
-$CsvPath    = "D:\cases\CASE-001\recovered\artifacts.csv"
-$RestoreDir = "D:\cases\CASE-001\restored_original"
-
-$BaseDir  = Split-Path -Parent (Resolve-Path -LiteralPath $CsvPath)
-$Reserved = '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$'
-$rows     = Import-Csv -Path $CsvPath -Encoding UTF8
-$copied   = 0
-$skipped  = 0
-
-function To-LongPath([string]$p) {
-    if ($p.StartsWith("\\?\")) { return $p }
-    if ($p.StartsWith("\\"))   { return "\\?\UNC\" + $p.Substring(2) }
-    return "\\?\" + $p
-}
-
-foreach ($row in $rows) {
-    if ([string]::IsNullOrWhiteSpace($row.recovered_local_path) -or
-        $row.status -in @("Failed", "ZeroedOrTrimmed")) {
-        $skipped++
-        continue
-    }
-
-    # Fall back to relative path from artifacts.csv if the folder was moved
-    $srcPath = $row.recovered_local_path
-    if (-not (Test-Path -LiteralPath $srcPath)) {
-        $candidate = Join-Path $BaseDir $srcPath
-        if (Test-Path -LiteralPath $candidate) {
-            $srcPath = $candidate
-        } else {
-            $skipped++
-            continue
-        }
-    }
-
-    if ($row.original_path -eq "[Unallocated]" -or [string]::IsNullOrWhiteSpace($row.original_path)) {
-        $safeLeaf = ($row.file_name -replace '[:*?"<>|]', '_').TrimEnd(' ', '.')
-        if ($safeLeaf -match $Reserved) { $safeLeaf = "_$safeLeaf" }
-        $relPath = Join-Path "_Carved_Unallocated" $safeLeaf
-    } else {
-        $parts = ($row.original_path -split '[/\\]') | Where-Object {
-            $_ -ne "" -and $_ -ne "." -and $_ -ne ".." -and $_ -notmatch '^[A-Za-z]:$'
-        } | ForEach-Object {
-            $seg = ($_ -replace '[:*?"<>|]', '_').TrimEnd(' ', '.')
-            if ([string]::IsNullOrWhiteSpace($seg)) { $seg = "_" }
-            if ($seg -match $Reserved) { $seg = "_$seg" }
-            $seg
-        }
-        $relPath = if ($parts.Count -gt 0) { $parts -join "\" } else { "$($row.artifact_id)__file" }
-    }
-
-    $destPath = Join-Path $RestoreDir $relPath
-    $destDir  = Split-Path -Parent $destPath
-    New-Item -ItemType Directory -Force -Path (To-LongPath $destDir) | Out-Null
-
-    if (Test-Path -LiteralPath (To-LongPath $destPath)) {
-        $stem = [System.IO.Path]::GetFileNameWithoutExtension($destPath)
-        $ext  = [System.IO.Path]::GetExtension($destPath)
-        $destPath = Join-Path $destDir ("{0} ({1}){2}" -f $stem, $row.artifact_id, $ext)
-    }
-
-    Copy-Item -LiteralPath (To-LongPath (Resolve-Path -LiteralPath $srcPath)) `
-              -Destination (To-LongPath $destPath)
-    $copied++
-}
-
-Write-Host "Restore complete: copied $copied / skipped $skipped -> $RestoreDir"
-```
-
-</details>
+### 2. Extract Files & Copy Back to Original Folders
+1. Click **`Recover`** in the top bar → select **`Forensic Recovery Mode`**.
+2. Select `my_usb.dd` as the **`Source Image File`**.
+3. Pick a new empty folder for **`Output Folder`** (e.g., `D:\usb_backup\recovered`).
+4. Keep both **`Include deep carving of unallocated space`** and **`Auto-generate recovery manifest/reports`** checked, then click **`▶ Start Recovery`**.
+5. When recovery completes, two buttons appear in the green summary banner:
+   * **`📂 Open Output Folder`:** Opens the sealed forensic output folder (`recovered\files\ART-000001__...`).
+   * **`📁 Copy to Original Folders` (Recommended):** Click this button, choose a separate empty folder (e.g., `D:\usb_backup\restored_files`), and click **`▶ Start Copy to Separate Folder`**. It automatically copies your recovered files into their **original folder hierarchy and clean filenames** (without `ART-000001__` prefixes, placing carved files neatly inside `_Carved_Unallocated`) while leaving `recovered\` untouched!
 
 ---
 
-## 6. Integrity Model and Design Principles
+## Situation C: When No Files Appear in the List (Full Deep Carving)
 
-### Core Integrity Rules
-1. **Bad Sectors vs. Genuine `0x00` Separation:** Unreadable sectors during RAW acquisition are zero-filled to preserve LBA alignment and recorded as `BadSector` in `.mapfile.json`. During recovery classification, `PartialBadSector` strictly takes precedence over `ZeroedOrTrimmed`.
-2. **Multi-Pass Final Verification Hashing:** If pass 1 (1 MiB) hits bad sectors and pass 2 (4 KiB → 512 B forward/reverse) patches any sector in place, the pass-1 streaming digest is discarded and final hashes are computed via a full Final Verification Read Pass over the written image.
-3. **Tail Truncation Protection:** Because a hash chain alone cannot detect truncation of trailing log entries, session completion seals `last_seq`, `last_event_hash`, `total_events`, and relative-path SHA-256 hashes of all exported artifacts (`files/*`, `exports/*`) inside an Ed25519-signed `CaseManifest`.
-4. **Explicit Trust Level Separation:** Running `verify-audit` without `--pubkey` verifies only against the manifest's embedded key and emits `EMBEDDED_MANIFEST_PUBKEY_ONLY` (corruption check only, not tamper defense).
-5. **Path Traversal Defense:** Output files are written strictly as `<output-dir>/files/ART-XXXXXX__<sanitized_name>`, neutralizing `..` segments and Windows reserved names.
+If a drive was formatted multiple times or its filesystem directory table is completely destroyed, file names may be gone—but the raw file contents often still exist on disk.  
+Deep Carving scans every sector to rescue **photos (JPG/PNG/HEIC), documents (PDF/DOCX/XLSX/PPTX/HWP/HWPX), archives (ZIP/7z), and videos (MP4/MOV)** by their binary signatures.
 
-### Hybrid Parallel / Sequential Execution
-- **Multi-core Parallel (`rayon`):** Unallocated Stage-1 signature scanning, concurrent 3-way hashing (SHA-256 / MD5 / BLAKE3), and parallel on-disk file re-hashing (results collected in deterministic `BTreeMap` order).
-- **Intentional Single-Threaded Sequential:** Physical disk I/O (prevents seek thrashing and further degradation on failing drives), sequential hash-chain logging, and filesystem metadata traversal (ensures deterministic `ART-XXXXXX` numbering across runs).
+1. First create a `.dd` image copy as shown in **Situation B-1** (or use an existing image).
+2. Open **`Recover`** → **`Forensic Recovery Mode`** and select the image and an empty output folder.
+3. Check **both** **`Include deep carving of unallocated space`** AND **`Force full-disk carving`**.
+4. Click **`▶ Start Recovery`** and wait for completion. (You can safely stop anytime via **`■ Cancel`** in the progress banner.)
 
 ---
 
-## 7. Architecture (Cargo Workspace)
+## Frequently Asked Questions (Troubleshooting)
 
-```text
-crates/
-├─ forensic-core/       # BlockDevice, FileSystemAdapter traits, 7-state RecoveryStatus, ArtifactRecord, path sanitizer, original-structure copy engine
-├─ forensic-audit/      # Hash-chained AuditLogger, CaseManifest, Ed25519 sign/verify, on-disk file re-hash verifier
-├─ forensic-io/         # 4096B AlignedBuffer, FileBlockDevice, split RAW reader, pure-Rust EWF v1 reader, RawDiskDevice, Mapfile, multi-pass imager, image cloner
-├─ forensic-partition/  # MBR/EBR, GPT + backup GPT CRC32 validation, 1MB/512B VBR/superblock hunter, encryption header detector
-├─ forensic-fs/         # Pure-Rust FAT32, exFAT, NTFS ($MFT Fixup Array), ext2/ext3/ext4 adapters
-├─ forensic-carver/     # 2-stage parallel scan + streaming extractor (JPEG/PNG/HEIC/HWP/HWPX/PDF/ZIP/OOXML/7z/MP4/MOV)
-├─ forensic-cli/        # CLI interface and CSV / JSONL / SQLite (bundled) / HTML exporters
-└─ forensic-gui/        # Native desktop GUI (Standard / Forensic recovery, imaging, diagnostics, verification, original-structure copy)
-```
+**Q. The Start button is disabled or a red banner blocks my output folder.**  
+To prevent overwriting your own lost files (or contaminating a sealed `recovered/` evidence folder), saving onto the **same source drive** or inside `recovered/` is blocked automatically. Choose a new empty folder on another drive (`D:\`, external USB/HDD, etc.).
 
----
+**Q. Deleted files or physical USB drives don't show up at all.**  
+Close the app, then **Right-click `forensic-gui.exe` → Run as administrator**. Windows blocks raw volume and physical disk access for non-admin processes.
 
-## 8. Self-Validation Results (11 NIST CFReDS / CFTT Public Reference Images)
-
-> **Validation Scope Notice:** The table below reflects **developer self-validation** using 11 public [CFReDS Archive](https://cfreds-archive.nist.gov/) images—not an official NIST test report or certification. Test host: Windows 11, 16 logical cores, `cargo build --release` (`lto = "fat"`). Per-image source SHA-256 hashes and reproduction scripts belong in `VALIDATION.md`.
-
-### Summary Metrics
-- **Source Image Immutability (`Before SHA-256 == After SHA-256`):** 11 / 11 unchanged
-- **Audit Chain, Signature & On-Disk Re-Hash (`verify-audit --pubkey`):** 11 / 11 passed
-- **EWF v1 Read Parity (`Cfreds-utf-8.E01` vs. `Cfreds001A001.dd`):** 103,219,200 B exact SHA-256 match (`ae220d69...61ceaa9`, CLI 0.15s / GUI with post-write verify 0.563s)
-- **Carving L0 (4 images, 12 ground-truth files within supported formats):** 12 / 12 SHA-256 match, 0 false positives (unsupported formats present in images are excluded from this denominator)
-
-### Per-Image Measurements (CLI)
-
-| Suite | NIST Reference Image | Observed Behavior & Result | CLI Time |
-| :--- | :--- | :--- | :---: |
-| EWF v1 | `Cfreds-utf-8.E01` | Pure-Rust reader `.dd` output matches `Cfreds001A001.dd` (103,219,200 B) SHA-256 | `0.15s` |
-| DFR (exFAT) | `dfr-01-xfat.dd` | Deleted `Betelgeuse.txt` (4,396 B), `._501` (4,096 B) recovered with SHA-256 match | `0.02s` |
-| DFR (NTFS) | `dfr-01-ntfs.dd`, `dfr-02-ntfs.dd` | Deleted `Bunda.txt` (4,296 B / 8,192 B) recovered with SHA-256 match | `0.05s` |
-| DFR (NTFS MFT) | `dfr-11-mft-ntfs.dd` | 3 MFT-resident deleted files (`/Lyra/Sheliak.txt`, `Vega.txt`, `Sulafat.txt`) recovered | `0.05s` |
-| DFR (ext2/3/4) | `dfr-01-ext.dd` | ext2 deleted inode `#13` filename (`/Bellatrix.txt`) + data (712 B) recovered via directory slack; ext3/ext4 zeroed-extent entries reported as `EXT4_DELETED_EXTENTS_WIPED` | `0.34s` |
-| DFR (FAT32) | `dfr-01-fat.dd` | Blocked mis-recovery on `FstClusHI=0` deleted entry in 122,880-cluster volume and flagged `FAT32_HI_CLUSTER_ZEROED` (false-recovery guard verified, not file restoration) | `0.04s` |
-| Carving (Graphic) | `L0_Graphic.dd` | `000_0021.png` (12.96 MB), `09260002.jpg` (60.7 KB) — 2 / 2 SHA-256 match | `0.07s` |
-| Carving (Documents) | `L0_Documents.dd` | `D1.pdf`, `D2.pdf` (Linearized), `D3~D4.xlsx`, `D5~D6.docx`, `D7.pptx` — 7 / 7 SHA-256 match | `0.05s` |
-| Carving (Archive) | `L0_Archive.dd` | `arc1.7z`, `arc7.zip` — 2 / 2 SHA-256 match (plus 2 uncompressed JPEGs inside `arc4.tar`) | `0.04s` |
-| Carving (Video) | `L0_Video.dd` | `vid1.mp4` — 1 / 1 SHA-256 match (plus QuickTime container `vid3.mov`) | `0.04s` |
-
-Running all 11 images sequentially via `forensic-gui.exe` completed in 8.05s with 11 / 11 passing the GUI Integrity Verification tab.
-
----
-
-## 9. Supported Formats Summary
-
-- **Image Input:** Single RAW (`.dd`, `.img`, `.raw`), split RAW (`.001`, `.002`, …), EnCase EWF v1 (`.E01`, `.E02`, …)
-- **Image Output:** Single / split RAW (`.dd`, `.001`, …)
-- **Filesystems:** FAT32, exFAT, NTFS (standard `$MFT` Resident/Non-resident), ext2/ext3/ext4
-- **Carving (2-stage structural validation):** JPEG (EXIF thumbnail early-EOI safe), PNG, HEIC, HWP (OLE2), HWPX, PDF (including Linearized), ZIP, DOCX, XLSX, PPTX, 7z, MP4, MOV (QuickTime `ftyp`)
-- **Encrypted Volume Detection:** BitLocker (`-FVE-FS-`), LUKS1/LUKS2, Apple APFS/FileVault
-
----
-
-## 10. License and Legal Scope Notice
-
-- **License:** Dual-licensed under MIT or Apache-2.0 ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
-- **Legal Scope Notice:** This software assists with technical imaging, file recovery, hashing, and audit logging. Legal admissibility depends on lawful collection procedures (authorization, witness/party participation, hardware write blocking, etc.), independent timestamping, and the presiding court's judgment; using this tool alone does not confer legal validity. For legal disputes, cross-verifying image and file hashes with established tools such as `FTK Imager` or `The Sleuth Kit` is recommended.
+**Q. A recovered file won't open or is completely blank/zeroed.**  
+* **SSD TRIM:** Modern Windows/macOS SSDs automatically erase deleted blocks to `0x00` via TRIM almost immediately after deletion. Once trimmed, no software can reconstruct the zeroed bytes.
+* **Cluster Overwrite:** If the drive continued to be used after the file was deleted, new files or OS temporary data may have overwritten parts of the old clusters.
