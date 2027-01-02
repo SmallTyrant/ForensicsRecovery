@@ -1,10 +1,17 @@
 <!doctype html>
-<html lang="ko">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ForensicsRecovery — 무료 오픈소스 데이터 복구</title>
-<meta name="description" content="삭제한 파일과 포맷된 USB·SD카드의 데이터를 복구하는 무료 오픈소스 도구">
+<title>ForensicsRecovery — Free Open Source File Recovery | 무료 오픈소스 파일 복구 | 無料ファイル復元</title>
+<meta name="description" content="Free open source file recovery for deleted files, USB drives and SD cards. 무료 오픈소스 파일 복구 프로그램. 無料オープンソースのファイル復元ソフト。">
+<link rel="canonical" href="https://smalltyrant.github.io/ForensicsRecovery/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://smalltyrant.github.io/ForensicsRecovery/">
+<meta property="og:title" content="ForensicsRecovery — Free Open Source File Recovery | 무료 오픈소스 파일 복구 | 無料ファイル復元">
+<meta property="og:description" content="Free open source file recovery for deleted files, USB drives and SD cards. 무료 오픈소스 파일 복구 프로그램. 無料オープンソースのファイル復元ソフト。">
+<meta property="og:image" content="https://smalltyrant.github.io/ForensicsRecovery/logo.png">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "ForensicsRecovery", "url": "https://smalltyrant.github.io/ForensicsRecovery/", "description": "Free open source file recovery for deleted files, USB drives and SD cards. 무료 오픈소스 파일 복구 프로그램. 無料オープンソースのファイル復元ソフト。", "applicationCategory": "UtilitiesApplication", "operatingSystem": "Windows", "inLanguage": ["en", "ko", "ja"], "downloadUrl": "https://github.com/SmallTyrant/ForensicsRecovery/releases", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}}</script>
 <link rel="icon" href="favicon.ico">
 <style>
 :root{--bg:#fff;--soft:#f5f7fb;--text:#121a2b;--muted:#5b6579;--line:#e4e8f0;--blue:#2456d6;--mint:#7ee2a8;--r:16px}
@@ -12,7 +19,7 @@
 *{box-sizing:border-box;margin:0;padding:0}
 html{scroll-behavior:smooth;scroll-padding-top:80px}
 body{background:var(--bg);color:var(--text);font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Pretendard,"Apple SD Gothic Neo","Malgun Gothic","Hiragino Sans","Yu Gothic UI",sans-serif;word-break:keep-all;overflow-wrap:anywhere}
-html[lang=ja] body{word-break:normal}
+html[lang=ja] body,.card[lang=ja]{word-break:normal}
 a{color:inherit;text-decoration:none}
 .wrap{max-width:1040px;margin:0 auto;padding:0 24px}
 header{position:sticky;top:0;z-index:9;background:var(--bg);border-bottom:1px solid var(--line)}
@@ -70,8 +77,8 @@ footer a{text-decoration:underline}
  <div class="wrap bar">
   <a class="brand" href="#top"><img src="logo.png" alt="">ForensicsRecovery</a>
   <nav>
-   <a href="#features" data-i="navFeatures"></a>
-   <a href="#docs" data-i="navDocs"></a>
+   <a href="#features" data-i="navFeatures">Features</a>
+   <a href="#docs" data-i="navDocs">Docs</a>
    <a href="https://github.com/SmallTyrant/ForensicsRecovery">GitHub</a>
   </nav>
   <div class="lang">
@@ -87,28 +94,29 @@ footer a{text-decoration:underline}
 <main id="top">
  <div class="wrap hero">
   <img src="logo.png" alt="ForensicsRecovery logo">
-  <div><span class="badge" data-i="badge"></span></div>
-  <h1 data-i="h1"></h1>
-  <p class="lead" data-i="lead"></p>
+  <div><span class="badge" data-i="badge">Free open source file recovery</span></div>
+  <h1 data-i="h1">Get your lost
+data back</h1>
+  <p class="lead" data-i="lead">Deleted photos and documents, formatted USB drives and SD cards. Recover them with no payment and no size limit.</p>
   <div class="actions">
    <a class="btn primary" href="https://github.com/SmallTyrant/ForensicsRecovery/releases">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3h2v10l3.5-3.5 1.4 1.4L12 16.8l-5.9-5.9 1.4-1.4L11 13zM4 19h16v2H4z"/></svg><span data-i="download"></span></a>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3h2v10l3.5-3.5 1.4 1.4L12 16.8l-5.9-5.9 1.4-1.4L11 13zM4 19h16v2H4z"/></svg><span data-i="download">Free download</span></a>
    <a class="btn" href="https://github.com/SmallTyrant/ForensicsRecovery">
-    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.6 0 0 3.6 0 8c0 3.5 2.3 6.5 5.5 7.6.4.1.5-.2.5-.4v-1.4c-2.2.5-2.7-1-2.7-1-.4-.9-.9-1.2-.9-1.2-.7-.5.1-.5.1-.5.8.1 1.2.8 1.2.8.7 1.2 1.9.9 2.3.7.1-.5.3-.9.5-1.1-1.8-.2-3.6-.9-3.6-4 0-.9.3-1.6.8-2.1-.1-.2-.4-1 .1-2.1 0 0 .7-.2 2.2.8a7.5 7.5 0 0 1 4 0c1.5-1 2.2-.8 2.2-.8.4 1.1.2 1.9.1 2.1.5.6.8 1.3.8 2.1 0 3.1-1.9 3.7-3.6 3.9.3.3.5.7.5 1.5v2.2c0 .2.1.5.5.4A8 8 0 0 0 16 8c0-4.4-3.6-8-8-8z"/></svg><span data-i="github"></span></a>
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.6 0 0 3.6 0 8c0 3.5 2.3 6.5 5.5 7.6.4.1.5-.2.5-.4v-1.4c-2.2.5-2.7-1-2.7-1-.4-.9-.9-1.2-.9-1.2-.7-.5.1-.5.1-.5.8.1 1.2.8 1.2.8.7 1.2 1.9.9 2.3.7.1-.5.3-.9.5-1.1-1.8-.2-3.6-.9-3.6-4 0-.9.3-1.6.8-2.1-.1-.2-.4-1 .1-2.1 0 0 .7-.2 2.2.8a7.5 7.5 0 0 1 4 0c1.5-1 2.2-.8 2.2-.8.4 1.1.2 1.9.1 2.1.5.6.8 1.3.8 2.1 0 3.1-1.9 3.7-3.6 3.9.3.3.5.7.5 1.5v2.2c0 .2.1.5.5.4A8 8 0 0 0 16 8c0-4.4-3.6-8-8-8z"/></svg><span data-i="github">View on GitHub</span></a>
   </div>
-  <p class="sub" data-i="dlNote"></p>
+  <p class="sub" data-i="dlNote">Distributed through GitHub Releases. On Windows, get forensic-gui.exe.</p>
  </div>
 
  <section id="features" class="alt">
   <div class="wrap">
-   <h2 data-i="featTitle"></h2>
+   <h2 data-i="featTitle">What you need, nothing more</h2>
    <div class="grid">
-    <div class="card"><h3 data-i="f1t"></h3><p data-i="f1d"></p></div>
-    <div class="card"><h3 data-i="f2t"></h3><p data-i="f2d"></p></div>
-    <div class="card"><h3 data-i="f3t"></h3><p data-i="f3d"></p></div>
-    <div class="card"><h3 data-i="f4t"></h3><p data-i="f4d"></p></div>
-    <div class="card"><h3 data-i="f5t"></h3><p data-i="f5d"></p></div>
-    <div class="card"><h3 data-i="f6t"></h3><p data-i="f6d"></p></div>
+    <div class="card"><h3 data-i="f1t">Completely free</h3><p data-i="f1d">No paid tier and no cap on how much you recover.</p></div>
+    <div class="card"><h3 data-i="f2t">Open source</h3><p data-i="f2d">Written in Rust, with source code anyone can inspect.</p></div>
+    <div class="card"><h3 data-i="f3t">Read-only source</h3><p data-i="f3d">Nothing is written to the source. Recovered files go to another drive.</p></div>
+    <div class="card"><h3 data-i="f4t">Preview, then pick</h3><p data-i="f4d">Check the survival indicator and preview, then restore only what you need.</p></div>
+    <div class="card"><h3 data-i="f5t">Forensic recovery</h3><p data-i="f5d">Image the disk and carve files from unallocated space.</p></div>
+    <div class="card"><h3 data-i="f6t">Integrity check</h3><p data-i="f6d">A SHA-256 hash chain and Ed25519 signature reveal tampering.</p></div>
    </div>
    <p class="formats">NTFS · FAT32 · exFAT · ext2/3/4 &nbsp;|&nbsp; JPEG · PNG · HEIC · HWP · PDF · DOCX · XLSX · PPTX · ZIP · 7z · MP4 · MOV</p>
   </div>
@@ -116,28 +124,37 @@ footer a{text-decoration:underline}
 
  <section id="docs">
   <div class="wrap">
-   <h2 data-i="docsTitle"></h2>
+   <h2 data-i="docsTitle">Recovery guides</h2>
    <div class="tabs" role="tablist">
-    <button role="tab" id="tab-basic" aria-controls="panel-basic" aria-selected="true" data-i="tabBasic"></button>
-    <button role="tab" id="tab-forensic" aria-controls="panel-forensic" aria-selected="false" data-i="tabForensic"></button>
+    <button role="tab" id="tab-basic" aria-controls="panel-basic" aria-selected="true" data-i="tabBasic">Standard</button>
+    <button role="tab" id="tab-forensic" aria-controls="panel-forensic" aria-selected="false" data-i="tabForensic">Forensic</button>
    </div>
    <div class="panel" role="tabpanel" id="panel-basic" aria-labelledby="tab-basic">
-    <p data-i="bDesc"></p>
-    <ol><li data-i="b1"></li><li data-i="b2"></li><li data-i="b3"></li><li data-i="b4"></li></ol>
-    <a class="btn" id="doc-basic" data-i="bLink"></a>
+    <p data-i="bDesc">Use this when the drive opens normally but files were deleted.</p>
+    <ol><li data-i="b1">Choose File Recovery → Standard Recovery Mode.</li><li data-i="b2">Scan the drive that lost the files.</li><li data-i="b3">Check the indicator and preview, then select files.</li><li data-i="b4">Save to a different drive.</li></ol>
+    <a class="btn" id="doc-basic" href="https://github.com/SmallTyrant/ForensicsRecovery/blob/main/docs/USER_GUIDE.en.md#3-gui-usage-forensic-guiexe" data-i="bLink">Full standard recovery guide</a>
    </div>
    <div class="panel" role="tabpanel" id="panel-forensic" aria-labelledby="tab-forensic" hidden>
-    <p data-i="fDesc"></p>
-    <ol><li data-i="s1"></li><li data-i="s2"></li><li data-i="s3"></li><li data-i="s4"></li></ol>
-    <a class="btn" id="doc-forensic" data-i="fLink"></a>
+    <p data-i="fDesc">Use this when Windows asks to format, the partition is damaged, or the drive was formatted.</p>
+    <ol><li data-i="s1">In Storage Devices, select the damaged disk as the imaging source.</li><li data-i="s2">Create a .dd copy on another healthy drive.</li><li data-i="s3">Open File Recovery → Forensic Recovery Mode and select the copy.</li><li data-i="s4">Check the carving options and start recovery.</li></ol>
+    <a class="btn" id="doc-forensic" href="https://github.com/SmallTyrant/ForensicsRecovery/blob/main/docs/USER_GUIDE.en.md#3-gui-usage-forensic-guiexe" data-i="fLink">Full forensic recovery guide</a>
    </div>
   </div>
  </section>
 
  <section class="alt">
   <div class="wrap">
-   <h2 data-i="noteTitle"></h2>
-   <ul class="notes"><li data-i="n1"></li><li data-i="n2"></li><li data-i="n3"></li><li data-i="n4"></li></ul>
+   <h2 data-i="noteTitle">Before you start</h2>
+   <ul class="notes"><li data-i="n1">Do not save or install anything on the drive that lost the files.</li><li data-i="n2">Data erased by SSD TRIM cannot be recovered by any software.</li><li data-i="n3">If a disk is clicking, power it off and go to a professional recovery service.</li><li data-i="n4">This is not a NIST-certified tool. For evidence, use a write blocker and never rely on Standard Recovery Mode output.</li></ul>
+  </div>
+ </section>
+ <section id="about">
+  <div class="wrap">
+   <div class="grid">
+    <div class="card" lang="en"><h3>Free open source file recovery</h3><p>ForensicsRecovery is a free file recovery tool for Windows. Recover deleted files, photos and documents, or restore data from a formatted USB drive or SD card.</p></div>
+    <div class="card" lang="ko"><h3>무료 오픈소스 파일 복구</h3><p>ForensicsRecovery는 Windows용 무료 파일 복구 프로그램입니다. 삭제한 파일과 사진, 문서를 복구하고 포맷한 USB와 SD카드의 데이터를 되살립니다.</p></div>
+    <div class="card" lang="ja"><h3>無料オープンソースのファイル復元</h3><p>ForensicsRecoveryはWindows向けの無料ファイル復元ソフトです。削除したファイルや写真、書類を復元し、フォーマットしたUSBメモリやSDカードのデータを取り戻します。</p></div>
+   </div>
   </div>
  </section>
 </main>
@@ -149,8 +166,7 @@ footer a{text-decoration:underline}
 <script>
 const T={
 ko:{
-title:"ForensicsRecovery — 무료 오픈소스 데이터 복구",desc:"삭제한 파일과 포맷된 USB·SD카드의 데이터를 복구하는 무료 오픈소스 도구",
-navFeatures:"기능",navDocs:"문서",badge:"무료 · 오픈소스",h1:"지워진 데이터,\n다시 찾으세요",
+navFeatures:"기능",navDocs:"문서",badge:"무료 오픈소스 파일 복구",h1:"지워진 데이터,\n다시 찾으세요",
 lead:"실수로 삭제한 사진과 문서, 포맷된 USB와 SD카드까지. 결제도 용량 제한도 없이 복구합니다.",
 download:"무료 다운로드",github:"GitHub에서 보기",dlNote:"GitHub Releases에서 배포합니다. Windows는 forensic-gui.exe를 받으세요.",
 featTitle:"필요한 기능만, 깔끔하게",
@@ -176,8 +192,7 @@ basic:"docs/USER_GUIDE.md#상황-a-실수로-지운-파일-복구하기-일반-�
 forensic:"docs/USER_GUIDE.md#상황-b-포맷-팝업이-뜨거나-고장-난-usbsd-복구하기"
 },
 en:{
-title:"ForensicsRecovery — Free, open-source data recovery",desc:"A free, open-source tool to recover deleted files and data from formatted USB drives and SD cards",
-navFeatures:"Features",navDocs:"Docs",badge:"Free · Open source",h1:"Get your lost\ndata back",
+navFeatures:"Features",navDocs:"Docs",badge:"Free open source file recovery",h1:"Get your lost\ndata back",
 lead:"Deleted photos and documents, formatted USB drives and SD cards. Recover them with no payment and no size limit.",
 download:"Free download",github:"View on GitHub",dlNote:"Distributed through GitHub Releases. On Windows, get forensic-gui.exe.",
 featTitle:"What you need, nothing more",
@@ -203,8 +218,7 @@ basic:"docs/USER_GUIDE.en.md#3-gui-usage-forensic-guiexe",
 forensic:"docs/USER_GUIDE.en.md#3-gui-usage-forensic-guiexe"
 },
 ja:{
-title:"ForensicsRecovery — 無料のオープンソースデータ復元",desc:"削除したファイルやフォーマットしたUSB・SDカードのデータを復元する無料のオープンソースツール",
-navFeatures:"機能",navDocs:"ドキュメント",badge:"無料・オープンソース",h1:"消えたデータを、\nもう一度。",
+navFeatures:"機能",navDocs:"ドキュメント",badge:"無料オープンソースのファイル復元",h1:"消えたデータを、\nもう一度。",
 lead:"誤って削除した写真や書類、フォーマットしたUSBやSDカードも。課金も容量制限もなく復元できます。",
 download:"無料ダウンロード",github:"GitHubで見る",dlNote:"GitHub Releasesで配布しています。Windowsは forensic-gui.exe を入手してください。",
 featTitle:"必要な機能を、すっきりと",
@@ -234,8 +248,6 @@ const select=document.getElementById("lang");
 function setLang(l){
  const t=T[l];
  document.documentElement.lang=l;
- document.title=t.title;
- document.querySelector('meta[name=description]').content=t.desc;
  document.querySelectorAll("[data-i]").forEach(e=>e.textContent=t[e.dataset.i]);
  document.getElementById("doc-basic").href=REPO+encodeURI(t.basic).replace(/%23/,"#");
  document.getElementById("doc-forensic").href=REPO+encodeURI(t.forensic).replace(/%23/,"#");
